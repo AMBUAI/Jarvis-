@@ -39,7 +39,7 @@ interface LeftLauncherSidebarProps {
   onSelectModule: (id: SidebarModuleId | null) => void;
   onSelectView: (view: WorkspaceView) => void;
   onAskJarvis: (prompt: string) => void;
-  onExportBackup: () => void;
+  onExportBackup: () => Promise<string | void> | void;
   settings: JarvisSettings;
   onUpdateSettings: (patch: Partial<JarvisSettings>) => void;
   audioState: HudAudioState;
@@ -240,7 +240,19 @@ export function LeftLauncherSidebar({
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={onExportBackup}
+                  onClick={() => {
+                    void Promise.resolve(onExportBackup())
+                      .then((msg) => {
+                        if (typeof msg === 'string' && msg) {
+                          setFileFeedback(msg);
+                        }
+                      })
+                      .catch((err) => {
+                        setFileFeedback(
+                          err instanceof Error ? err.message : 'Export failed.'
+                        );
+                      });
+                  }}
                   className="min-h-[36px] px-2 py-1 rounded border border-cyan-400/40 bg-cyan-400/10 text-[11px] font-medium text-cyan-100 hover:bg-cyan-400/20 flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Download className="w-3 h-3" />
@@ -271,7 +283,7 @@ export function LeftLauncherSidebar({
               </div>
               {fileFeedback ? (
                 <p className="text-[11px] font-mono text-cyan-300 truncate">
-                  Loaded: {fileFeedback}
+                  {fileFeedback}
                 </p>
               ) : null}
             </div>

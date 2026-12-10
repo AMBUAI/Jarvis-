@@ -106,6 +106,15 @@ export interface JarvisDeviceControlBridge {
     permission: string;
     granted: boolean;
   }>;
+  exportBackupJson(options: {
+    filename: string;
+    content: string;
+  }): Promise<{
+    exported: boolean;
+    savedToDownloads: boolean;
+    shared: boolean;
+    filename: string;
+  }>;
   getDeviceCapabilities(): Promise<NativeDeviceCapabilities>;
 }
 

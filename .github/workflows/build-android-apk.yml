@@ -93,14 +93,14 @@ jobs:
         id: keystore
         shell: bash
         env:
-          HAS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
           HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
           HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
         run: |
-          if [ "$HAS_B64" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+          if [ -n "$KEYSTORE_B64" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
             KEYSTORE_FILE="${RUNNER_TEMP}/jarvis-release.jks"
-            printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
             test -s "$KEYSTORE_FILE"
             echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -128,7 +128,9 @@ jobs:
 
       - name: Clean up temporary keystore
         if: always() && steps.keystore.outputs.keystore_path != ''
-        run: rm -f "${{ steps.keystore.outputs.keystore_path }}"
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+        run: rm -f "$KEYSTORE_PATH"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v6
@@ -147,13 +149,39 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Prepare Release Metadata
+        id: release_meta
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          RELEASE_READY: ${{ steps.keystore.outputs.ready }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG_NAME="$GITHUB_REF_NAME"
+            RELEASE_TITLE="J.A.R.V.I.S. Android APK ($GITHUB_REF_NAME)"
+          else
+            TAG_NAME="jarvis-build-${GITHUB_RUN_NUMBER}"
+            RELEASE_TITLE="J.A.R.V.I.S. Android APK (Build #${GITHUB_RUN_NUMBER})"
+          fi
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "files<<EOF"
+            echo "android/app/build/outputs/apk/debug/app-debug.apk"
+            if [ "$RELEASE_READY" = "true" ] && [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+              echo "android/app/build/outputs/apk/release/app-release.apk"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('jarvis-build-{0}', github.run_number) }}
-          name: J.A.R.V.I.S. Android APK (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Build #{0}', github.run_number) }})
+          tag_name: "${{ steps.release_meta.outputs.tag_name }}"
+          name: "${{ steps.release_meta.outputs.release_name }}"
           generate_release_notes: true
-          files: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/release/*.apk
+          files: "${{ steps.release_meta.outputs.files }}"

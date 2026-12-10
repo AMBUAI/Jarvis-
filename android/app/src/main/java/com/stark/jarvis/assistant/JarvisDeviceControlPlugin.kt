@@ -2,6 +2,7 @@ package com.stark.jarvis.assistant
 
 import android.Manifest
 import android.app.SearchManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,12 +11,14 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.telephony.SmsManager
 import android.view.KeyEvent
+import androidx.core.content.FileProvider
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
@@ -25,6 +28,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import java.io.File
 
 @CapacitorPlugin(
     name = "JarvisDeviceControl",
@@ -931,6 +935,77 @@ class JarvisDeviceControlPlugin : Plugin() {
                 .put("permission", alias)
                 .put("granted", getPermissionState(alias) == PermissionState.GRANTED)
         )
+    }
+
+    @PluginMethod
+    fun exportBackupJson(call: PluginCall) {
+        val rawName = call.getString("filename")?.trim() ?: "jarvis-backup.json"
+        val safeFilename = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifEmpty { "jarvis-backup.json" }
+        val content = call.getString("content") ?: ""
+        if (content.isEmpty()) {
+            call.reject("Backup JSON content is required.")
+            return
+        }
+
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        var savedToDownloads = false
+        var shared = false
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeFilename)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (itemUri != null) {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    val finishValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(itemUri, finishValues, null, null)
+                    savedToDownloads = true
+                }
+            }
+
+            if (!savedToDownloads) {
+                val backupFile = File(context.cacheDir, safeFilename)
+                backupFile.writeBytes(bytes)
+                val shareUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    backupFile
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    putExtra(Intent.EXTRA_SUBJECT, safeFilename)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(shareIntent, "Save J.A.R.V.I.S. Backup").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+                shared = true
+            }
+
+            call.resolve(
+                JSObject()
+                    .put("exported", true)
+                    .put("savedToDownloads", savedToDownloads)
+                    .put("shared", shared)
+                    .put("filename", safeFilename)
+            )
+        } catch (ex: Exception) {
+            call.reject("Failed to export backup file: ${ex.message}", ex)
+        }
     }
 
     @PluginMethod

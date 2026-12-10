@@ -13,7 +13,7 @@ interface SettingsPanelProps {
   onTestVoice: () => void;
   onOpenVoiceSettings: () => void;
   onRequestNotifications: () => void;
-  onExportBackup: () => void;
+  onExportBackup: () => Promise<string | void> | void;
   onImportBackup: (payload: JarvisBackupPayload) => void;
   onClearAllData: () => void;
 }
@@ -38,6 +38,19 @@ export function SettingsPanel({
   const [deviceActionStatus, setDeviceActionStatus] = useState<string | null>(null);
   const isAmber = settings.accentTheme === 'amber';
   const isNativeAndroid = nativeBridge.isNativeAndroid();
+
+  const handleExportClick = async () => {
+    try {
+      const msg = await onExportBackup();
+      if (typeof msg === 'string' && msg) {
+        setImportStatus(msg);
+      }
+    } catch (err) {
+      setImportStatus(
+        err instanceof Error ? err.message : 'Unable to export backup JSON.'
+      );
+    }
+  };
 
   useEffect(() => {
     if (!isNativeAndroid) return;
@@ -319,7 +332,7 @@ export function SettingsPanel({
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"
-              onClick={onExportBackup}
+              onClick={() => void handleExportClick()}
               className="min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold bg-[#070C17] border border-slate-800 hover:border-slate-600 text-slate-200 flex items-center gap-2 transition-colors cursor-pointer"
             >
               <Download className="w-4 h-4" />

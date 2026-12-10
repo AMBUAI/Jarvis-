@@ -913,6 +913,13 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  const extraAllowedOrigins = new Set(
+    (process.env.CORS_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
     if (
@@ -921,7 +928,9 @@ async function startServer() {
         origin === 'http://localhost' ||
         origin === 'capacitor://localhost' ||
         origin.startsWith('http://localhost:') ||
-        origin.endsWith('.run.app'))
+        origin.startsWith('https://localhost:') ||
+        origin.endsWith('.run.app') ||
+        extraAllowedOrigins.has(origin))
     ) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');

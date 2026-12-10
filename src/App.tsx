@@ -170,6 +170,31 @@ export default function App() {
   remindersRef.current = reminders;
   settingsRef.current = settings;
 
+  const activeViewRef = useRef<WorkspaceView>(activeView);
+  const activeSidebarModuleRef = useRef<SidebarModuleId | null>(activeSidebarModule);
+  activeViewRef.current = activeView;
+  activeSidebarModuleRef.current = activeSidebarModule;
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __jarvisHandleBack?: () => 'handled' | 'exit';
+    };
+    win.__jarvisHandleBack = () => {
+      if (activeSidebarModuleRef.current !== null) {
+        setActiveSidebarModule(null);
+        return 'handled';
+      }
+      if (activeViewRef.current !== 'hud') {
+        setActiveView('hud');
+        return 'handled';
+      }
+      return 'exit';
+    };
+    return () => {
+      delete win.__jarvisHandleBack;
+    };
+  }, []);
+
   const isEffectiveOnline =
     browserOnline && serverReachable && !settings.simulateOffline;
 
@@ -1101,6 +1126,7 @@ export default function App() {
   // Due-reminder monitor
   useEffect(() => {
     const checkDue = () => {
+      const currentSettings = settingsRef.current;
       const nowMs = Date.now();
       const dueItem = reminders.find(
         (r) => !r.completed && !r.notified && new Date(r.dueAt).getTime() <= nowMs
@@ -1111,10 +1137,10 @@ export default function App() {
         prev.map((r) => (r.id === dueItem.id ? { ...r, notified: true } : r))
       );
       setDueAlert(dueItem);
-      soundService.playReminderAlert(settings.soundEffects);
+      soundService.playReminderAlert(currentSettings.soundEffects);
 
       if (
-        settings.notificationsEnabled &&
+        currentSettings.notificationsEnabled &&
         typeof Notification !== 'undefined' &&
         Notification.permission === 'granted'
       ) {
@@ -1123,17 +1149,17 @@ export default function App() {
         });
       }
 
-      if (settings.autoSpeak) {
+      if (currentSettings.autoSpeak) {
         speechService.speak(
-          `${settings.userName || 'Sir'}, scheduled reminder: ${dueItem.title}`,
-          settings
+          `${currentSettings.userName || 'Sir'}, scheduled reminder: ${dueItem.title}`,
+          currentSettings
         );
       }
     };
 
     const timer = window.setInterval(checkDue, 15_000);
     return () => window.clearInterval(timer);
-  }, [reminders, settings]);
+  }, [reminders]);
 
   // CRUD handlers
   const handleAddReminder = (
@@ -1246,17 +1272,34 @@ export default function App() {
     }));
   };
 
-  const handleExportBackup = () => {
+  const handleExportBackup = async (): Promise<string> => {
     const payload = storageService.exportBackup();
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    const filename = `jarvis-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const serialized = JSON.stringify(payload, null, 2);
+
+    if (nativeBridge.isNativeAndroid()) {
+      const result = await nativeBridge.deviceControl.exportBackupJson({
+        filename,
+        content: serialized,
+      });
+      soundService.playActionConfirmed(settingsRef.current.soundEffects);
+      if (result.savedToDownloads) {
+        return `Backup saved to Downloads/${result.filename}`;
+      }
+      return `Backup prepared for sharing (${result.filename})`;
+    }
+
+    const blob = new Blob([serialized], {
       type: 'application/json',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `jarvis-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+    soundService.playActionConfirmed(settingsRef.current.soundEffects);
+    return `Downloaded ${filename}`;
   };
 
   const handleImportBackup = (payload: JarvisBackupPayload) => {

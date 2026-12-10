@@ -310,6 +310,21 @@ class HudAudioPlayerService {
     this.trackIndex = startIdx;
     this.play();
   }
+
+  dispose(): void {
+    this.pause();
+    for (const track of this.tracks) {
+      if (track.kind === 'file' && track.objectUrl) {
+        URL.revokeObjectURL(track.objectUrl);
+      }
+    }
+    this.tracks = [...DEFAULT_SYNTH_TRACKS];
+    this.trackIndex = 0;
+    if (this.ctx) {
+      void this.ctx.close().catch(() => undefined);
+      this.ctx = null;
+    }
+  }
 }
 
 export const hudAudioPlayer = new HudAudioPlayerService();
