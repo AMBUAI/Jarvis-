@@ -2,10 +2,25 @@ name: Build J.A.R.V.I.S. Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish built APK(s) to a GitHub Release'
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
       - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-android:
@@ -14,78 +29,131 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 22 (for Capacitor CLI)
+        uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v5
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies with Bun
+        run: bun install --frozen-lockfile
+
+      - name: Type-check TypeScript
+        run: bun run lint
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Setup Gradle & Cache
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Build web bundle & sync Capacitor Android
         env:
-          VITE_JARVIS_API_URL: ${{ vars.JARVIS_API_URL }}
+          VITE_JARVIS_API_URL: ${{ vars.JARVIS_API_URL || secrets.JARVIS_API_URL }}
         run: |
-          npm run build
-          npx cap sync android
+          bun run build
+          test -f dist/index.html
+          bunx cap sync android
 
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
       - name: Build Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare Release Keystore
-        id: keystore
-        working-directory: android
+      - name: Verify Debug APK output
         run: |
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > jarvis-release.jks
-            echo "keystore_path=$(pwd)/jarvis-release.jks" >> "$GITHUB_OUTPUT"
-            echo "has_user_keystore=true" >> "$GITHUB_OUTPUT"
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Check Release Signing Secrets
+        id: keystore
+        shell: bash
+        env:
+          HAS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_B64" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/jarvis-release.jks"
+            printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
+            test -s "$KEYSTORE_FILE"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           else
-            # Generate an ephemeral release signing key if user secrets are not configured yet
-            keytool -genkeypair -v \
-              -keystore jarvis-temp-release.jks \
-              -alias jarvis-key \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "jarvis-stark-temp" \
-              -keypass "jarvis-stark-temp" \
-              -dname "CN=JARVIS, OU=Stark, O=Personal, L=Unknown, S=Unknown, C=US"
-            echo "keystore_path=$(pwd)/jarvis-temp-release.jks" >> "$GITHUB_OUTPUT"
-            echo "has_user_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping signed release APK because ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD is not configured. Debug APK was still built."
           fi
 
       - name: Build Signed Release APK
+        if: steps.keystore.outputs.ready == 'true'
         working-directory: android
         env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'jarvis-stark-temp' }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'jarvis-key' }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'jarvis-stark-temp' }}
-        run: ./gradlew assembleRelease
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify Signed Release APK output
+        if: steps.keystore.outputs.ready == 'true'
+        run: |
+          test -f android/app/build/outputs/apk/release/app-release.apk
+          ls -lh android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Clean up temporary keystore
+        if: always() && steps.keystore.outputs.keystore_path != ''
+        run: rm -f "${{ steps.keystore.outputs.keystore_path }}"
 
       - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: jarvis-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Upload Signed Release APK Artifact
-        uses: actions/upload-artifact@v4
+        if: steps.keystore.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
         with:
           name: jarvis-release-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('jarvis-build-{0}', github.run_number) }}
+          name: J.A.R.V.I.S. Android APK (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Build #{0}', github.run_number) }})
+          generate_release_notes: true
+          files: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/*.apk

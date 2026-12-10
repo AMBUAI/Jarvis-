@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   Cpu,
@@ -273,6 +273,10 @@ export function DatabaseSectionView({
   onDeleteReminder: (id: string) => void;
 }) {
   const [tab, setTab] = useState<'memories' | 'reminders'>(initialTab);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 space-y-4 animate-panel-reveal">
