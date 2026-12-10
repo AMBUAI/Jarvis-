@@ -1,0 +1,15 @@
+{
+	"appId": "com.stark.jarvis.assistant",
+	"appName": "J.A.R.V.I.S.",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": true
+	},
+	"plugins": {
+		"LocalNotifications": {
+			"smallIcon": "ic_stat_jarvis",
+			"iconColor": "#22D3EE"
+		}
+	}
+}

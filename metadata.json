@@ -1,0 +1,6 @@
+{
+  "name": "J.A.R.V.I.S.",
+  "description": "Futuristic J.A.R.V.I.S. personal AI assistant dashboard with animated Arc Reactor, voice commands, Gemini AI chat, text-to-speech, reminders, personal memory, and online/offline awareness.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
