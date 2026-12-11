@@ -2,23 +2,27 @@ package com.stark.jarvis.assistant
 
 import android.Manifest
 import android.app.SearchManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.telephony.SmsManager
 import android.view.KeyEvent
-import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
@@ -28,7 +32,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
-import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 @CapacitorPlugin(
     name = "JarvisDeviceControl",
@@ -36,7 +40,14 @@ import java.io.File
         Permission(strings = [Manifest.permission.CALL_PHONE], alias = "call"),
         Permission(strings = [Manifest.permission.SEND_SMS], alias = "sms"),
         Permission(strings = [Manifest.permission.CAMERA], alias = "camera"),
-        Permission(strings = [Manifest.permission.READ_CONTACTS], alias = "contacts")
+        Permission(strings = [Manifest.permission.READ_CONTACTS], alias = "contacts"),
+        Permission(
+            strings = [
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ],
+            alias = "location"
+        )
     ]
 )
 class JarvisDeviceControlPlugin : Plugin() {
@@ -912,15 +923,234 @@ class JarvisDeviceControlPlugin : Plugin() {
         }
     }
 
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    private fun isDeviceLocationEnabled(lm: LocationManager): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm.isLocationEnabled
+        } else {
+            @Suppress("DEPRECATION")
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }
+    }
+
+    @PluginMethod
+    fun getLocationStatus(call: PluginCall) {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val servicesEnabled = lm != null && isDeviceLocationEnabled(lm)
+        val permState = if (hasLocationPermission()) {
+            "granted"
+        } else {
+            getPermissionState("location").toString().lowercase()
+        }
+        call.resolve(
+            JSObject()
+                .put("permissionState", permState)
+                .put("servicesEnabled", servicesEnabled)
+        )
+    }
+
+    @PluginMethod
+    fun getDeviceLocation(call: PluginCall) {
+        val requestIfNeeded = call.getBoolean("requestPermission", true) ?: true
+        if (!hasLocationPermission()) {
+            if (!requestIfNeeded) {
+                call.resolve(
+                    JSObject()
+                        .put("status", "denied")
+                        .put("permissionState", getPermissionState("location").toString().lowercase())
+                        .put("reason", "Location permission is not granted.")
+                )
+                return
+            }
+            requestPermissionForAlias("location", call, "handleLocationPermissionResult")
+            return
+        }
+        fetchNativeLocation(call)
+    }
+
+    @PermissionCallback
+    private fun handleLocationPermissionResult(call: PluginCall) {
+        if (hasLocationPermission()) {
+            fetchNativeLocation(call)
+        } else {
+            call.resolve(
+                JSObject()
+                    .put("status", "denied")
+                    .put("permissionState", getPermissionState("location").toString().lowercase())
+                    .put("reason", "Location permission was denied.")
+            )
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun fetchNativeLocation(call: PluginCall) {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lm == null || !isDeviceLocationEnabled(lm)) {
+            call.resolve(
+                JSObject()
+                    .put("status", "unavailable")
+                    .put("reason", "Device location services (GPS) are turned off.")
+            )
+            return
+        }
+
+        val candidateProviders = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            candidateProviders.add(LocationManager.FUSED_PROVIDER)
+        }
+        candidateProviders.add(LocationManager.GPS_PROVIDER)
+        candidateProviders.add(LocationManager.NETWORK_PROVIDER)
+
+        val enabledProviders = candidateProviders.distinct().filter { provider ->
+            try {
+                lm.isProviderEnabled(provider)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        val lookupProviders = (enabledProviders + LocationManager.PASSIVE_PROVIDER).distinct()
+        var bestRecent: Location? = null
+        val nowMs = System.currentTimeMillis()
+        for (provider in lookupProviders) {
+            try {
+                val loc = lm.getLastKnownLocation(provider) ?: continue
+                if (bestRecent == null || loc.time > bestRecent.time) {
+                    bestRecent = loc
+                }
+            } catch (_: Exception) {
+                // Ignore provider read errors
+            }
+        }
+
+        if (bestRecent != null && nowMs - bestRecent.time <= 120_000L && bestRecent.accuracy <= 250f) {
+            call.resolve(
+                JSObject()
+                    .put("status", "granted")
+                    .put("lat", bestRecent.latitude)
+                    .put("lon", bestRecent.longitude)
+                    .put("accuracy", bestRecent.accuracy.toDouble())
+            )
+            return
+        }
+
+        if (enabledProviders.isEmpty()) {
+            if (bestRecent != null) {
+                call.resolve(
+                    JSObject()
+                        .put("status", "granted")
+                        .put("lat", bestRecent.latitude)
+                        .put("lon", bestRecent.longitude)
+                        .put("accuracy", bestRecent.accuracy.toDouble())
+                )
+            } else {
+                call.resolve(
+                    JSObject()
+                        .put("status", "unavailable")
+                        .put("reason", "No GPS or network location provider is active on this device.")
+                )
+            }
+            return
+        }
+
+        val settled = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        lateinit var listener: LocationListener
+
+        val timeoutRunnable = Runnable {
+            if (settled.compareAndSet(false, true)) {
+                try {
+                    lm.removeUpdates(listener)
+                } catch (_: Exception) {
+                    // Ignore cleanup error
+                }
+                if (bestRecent != null && nowMs - bestRecent.time <= 1_800_000L) {
+                    call.resolve(
+                        JSObject()
+                            .put("status", "granted")
+                            .put("lat", bestRecent.latitude)
+                            .put("lon", bestRecent.longitude)
+                            .put("accuracy", bestRecent.accuracy.toDouble())
+                    )
+                } else {
+                    call.resolve(
+                        JSObject()
+                            .put("status", "timeout")
+                            .put("reason", "GPS location request timed out. Move near a window or tap City.")
+                    )
+                }
+            }
+        }
+
+        listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                if (settled.compareAndSet(false, true)) {
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    try {
+                        lm.removeUpdates(this)
+                    } catch (_: Exception) {
+                        // Ignore cleanup error
+                    }
+                    call.resolve(
+                        JSObject()
+                            .put("status", "granted")
+                            .put("lat", location.latitude)
+                            .put("lon", location.longitude)
+                            .put("accuracy", location.accuracy.toDouble())
+                    )
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+
+        mainHandler.post {
+            try {
+                for (provider in enabledProviders) {
+                    lm.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+                }
+                mainHandler.postDelayed(timeoutRunnable, 9_500L)
+            } catch (ex: Exception) {
+                if (settled.compareAndSet(false, true)) {
+                    call.resolve(
+                        JSObject()
+                            .put("status", "unavailable")
+                            .put("reason", ex.message ?: "Unable to start GPS location updates.")
+                    )
+                }
+            }
+        }
+    }
+
     @PluginMethod
     fun requestAndroidPermission(call: PluginCall) {
         val alias = call.getString("permission")?.lowercase()?.trim() ?: ""
-        val validAliases = setOf("call", "sms", "camera", "contacts")
+        val validAliases = setOf("call", "sms", "camera", "contacts", "location")
         if (!validAliases.contains(alias)) {
             call.reject("Unsupported permission alias.")
             return
         }
-        if (getPermissionState(alias) == PermissionState.GRANTED) {
+        val alreadyGranted = if (alias == "location") {
+            hasLocationPermission()
+        } else {
+            getPermissionState(alias) == PermissionState.GRANTED
+        }
+        if (alreadyGranted) {
             call.resolve(JSObject().put("permission", alias).put("granted", true))
             return
         }
@@ -930,82 +1160,16 @@ class JarvisDeviceControlPlugin : Plugin() {
     @PermissionCallback
     private fun handleGenericPermissionResult(call: PluginCall) {
         val alias = call.getString("permission")?.lowercase()?.trim() ?: ""
+        val granted = if (alias == "location") {
+            hasLocationPermission()
+        } else {
+            getPermissionState(alias) == PermissionState.GRANTED
+        }
         call.resolve(
             JSObject()
                 .put("permission", alias)
-                .put("granted", getPermissionState(alias) == PermissionState.GRANTED)
+                .put("granted", granted)
         )
-    }
-
-    @PluginMethod
-    fun exportBackupJson(call: PluginCall) {
-        val rawName = call.getString("filename")?.trim() ?: "jarvis-backup.json"
-        val safeFilename = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .ifEmpty { "jarvis-backup.json" }
-        val content = call.getString("content") ?: ""
-        if (content.isEmpty()) {
-            call.reject("Backup JSON content is required.")
-            return
-        }
-
-        val bytes = content.toByteArray(Charsets.UTF_8)
-        var savedToDownloads = false
-        var shared = false
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, safeFilename)
-                    put(MediaStore.Downloads.MIME_TYPE, "application/json")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val resolver = context.contentResolver
-                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (itemUri != null) {
-                    resolver.openOutputStream(itemUri)?.use { out ->
-                        out.write(bytes)
-                        out.flush()
-                    }
-                    val finishValues = ContentValues().apply {
-                        put(MediaStore.Downloads.IS_PENDING, 0)
-                    }
-                    resolver.update(itemUri, finishValues, null, null)
-                    savedToDownloads = true
-                }
-            }
-
-            if (!savedToDownloads) {
-                val backupFile = File(context.cacheDir, safeFilename)
-                backupFile.writeBytes(bytes)
-                val shareUri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    backupFile
-                )
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/json"
-                    putExtra(Intent.EXTRA_STREAM, shareUri)
-                    putExtra(Intent.EXTRA_SUBJECT, safeFilename)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                val chooser = Intent.createChooser(shareIntent, "Save J.A.R.V.I.S. Backup").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(chooser)
-                shared = true
-            }
-
-            call.resolve(
-                JSObject()
-                    .put("exported", true)
-                    .put("savedToDownloads", savedToDownloads)
-                    .put("shared", shared)
-                    .put("filename", safeFilename)
-            )
-        } catch (ex: Exception) {
-            call.reject("Failed to export backup file: ${ex.message}", ex)
-        }
     }
 
     @PluginMethod
@@ -1026,6 +1190,10 @@ class JarvisDeviceControlPlugin : Plugin() {
             .put("smsPermission", getPermissionState("sms").toString().lowercase())
             .put("cameraPermission", getPermissionState("camera").toString().lowercase())
             .put("contactsPermission", getPermissionState("contacts").toString().lowercase())
+            .put(
+                "locationPermission",
+                if (hasLocationPermission()) "granted" else getPermissionState("location").toString().lowercase()
+            )
 
         call.resolve(result)
     }

@@ -13,6 +13,7 @@ import {
 import { MemoryVault } from './MemoryVault';
 import { RemindersPanel } from './RemindersPanel';
 import { WifiNetworkPanel } from './WifiNetworkPanel';
+import { resolveApiBaseUrl } from '../services/jarvisApi';
 import { nativeBridge } from '../services/nativeBridge';
 import type { VoiceInventory } from '../services/speechService';
 import type {
@@ -29,6 +30,7 @@ export function NetworkSectionView({
   isOnline,
   serverReachable,
   geminiConfigured,
+  serverHealthError,
   telemetry,
   settings,
   onToggleSimulateOffline,
@@ -37,11 +39,14 @@ export function NetworkSectionView({
   isOnline: boolean;
   serverReachable: boolean;
   geminiConfigured: boolean;
+  serverHealthError?: string | null;
   telemetry: RealSystemTelemetry;
   settings: JarvisSettings;
   onToggleSimulateOffline: () => void;
   onProbeNow: () => void;
 }) {
+  const activeEndpoint = resolveApiBaseUrl(settings.backendUrl) || 'Same-origin';
+
   return (
     <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 space-y-4 animate-panel-reveal">
       <div className="stark-panel stark-chamfer p-5 flex flex-wrap items-center justify-between gap-4">
@@ -117,6 +122,14 @@ export function NetworkSectionView({
                   : '—'}
               </p>
             </div>
+          </div>
+          <div className="p-2.5 rounded-lg bg-black/60 border border-slate-800 text-[11px] space-y-1">
+            <p className="font-mono text-slate-400 truncate">
+              Endpoint: {activeEndpoint}
+            </p>
+            {serverHealthError ? (
+              <p className="text-amber-300">{serverHealthError}</p>
+            ) : null}
           </div>
         </div>
       </div>

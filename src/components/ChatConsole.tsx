@@ -1,6 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, RotateCcw, Send, Trash2, Volume2, VolumeX } from 'lucide-react';
-import type { AccentTheme, ChatMessage, ReactorState } from '../types/jarvis';
+import {
+  Download,
+  ExternalLink,
+  FileText,
+  Mic,
+  MicOff,
+  Paperclip,
+  RotateCcw,
+  Send,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { ATTACHMENT_ACCEPT, isSafeHttpUri } from '../services/attachmentHelper';
+import type {
+  AccentTheme,
+  ChatAttachment,
+  ChatMessage,
+  ReactorState,
+} from '../types/jarvis';
 
 interface ChatConsoleProps {
   messages: ChatMessage[];
@@ -11,6 +30,9 @@ interface ChatConsoleProps {
   speakingMessageId: string | null;
   interimTranscript: string;
   voiceError: string | null;
+  pendingAttachments: ChatAttachment[];
+  onAddAttachments: (files: FileList | File[] | null) => void;
+  onRemoveAttachment: (id: string) => void;
   onSendMessage: (text: string) => void;
   onRetryMessage: (prompt: string) => void;
   onToggleVoice: () => void;
@@ -36,6 +58,9 @@ export function ChatConsole({
   speakingMessageId,
   interimTranscript,
   voiceError,
+  pendingAttachments,
+  onAddAttachments,
+  onRemoveAttachment,
   onSendMessage,
   onRetryMessage,
   onToggleVoice,
@@ -46,6 +71,7 @@ export function ChatConsole({
 }: ChatConsoleProps) {
   const [input, setInput] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isAmber = accentTheme === 'amber';
   const isListening = reactorState === 'listening';
   const isThinking = reactorState === 'thinking';
@@ -57,8 +83,8 @@ export function ChatConsole({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || isThinking) return;
-    onSendMessage(trimmed);
+    if ((!trimmed && pendingAttachments.length === 0) || isThinking) return;
+    onSendMessage(trimmed || 'Analyze the attached file.');
     setInput('');
   }
 
@@ -205,7 +231,82 @@ export function ChatConsole({
                       : 'bg-[#070D19] border border-slate-800 text-slate-100'
                   }`}
                 >
+                  {msg.attachments && msg.attachments.length > 0 ? (
+                    <div className="mb-2 flex flex-wrap gap-2">
+                      {msg.attachments.map((att) =>
+                        att.previewUrl ? (
+                          <img
+                            key={att.id}
+                            src={att.previewUrl}
+                            alt={att.name}
+                            className="max-h-36 rounded-lg border border-cyan-400/30 object-contain bg-black/40"
+                          />
+                        ) : (
+                          <div
+                            key={att.id}
+                            className="px-2.5 py-1.5 rounded-md bg-black/50 border border-slate-700 text-xs font-mono text-cyan-200 flex items-center gap-1.5"
+                          >
+                            <FileText className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate max-w-[180px]">{att.name}</span>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  ) : null}
+
                   {msg.text}
+
+                  {/* Generated AI images */}
+                  {msg.generatedImages && msg.generatedImages.length > 0 ? (
+                    <div className="mt-3 space-y-2">
+                      {msg.generatedImages.map((img, idx) => (
+                        <div
+                          key={`${msg.id}-img-${idx}`}
+                          className="rounded-lg overflow-hidden border border-cyan-400/30 bg-black/50"
+                        >
+                          <img
+                            src={img.dataUrl}
+                            alt={img.prompt}
+                            className="w-full max-h-72 object-contain bg-black/60"
+                          />
+                          <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 border-t border-slate-800/80 text-[11px] font-mono text-slate-300">
+                            <span className="truncate">{img.prompt}</span>
+                            <a
+                              href={img.dataUrl}
+                              download={`jarvis-visual-${idx + 1}.png`}
+                              className="text-cyan-300 hover:text-white flex items-center gap-1 shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Save</span>
+                            </a>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {/* Grounded web sources */}
+                  {msg.sources && msg.sources.length > 0 ? (
+                    <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mr-1">
+                        Sources:
+                      </span>
+                      {msg.sources
+                        .filter((s) => isSafeHttpUri(s.uri))
+                        .map((src, idx) => (
+                          <a
+                            key={`${msg.id}-src-${idx}`}
+                            href={src.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-0.5 rounded bg-black/50 border border-cyan-500/25 hover:border-cyan-400/60 text-[11px] font-mono text-cyan-200 hover:text-white inline-flex items-center gap-1 max-w-[220px]"
+                          >
+                            <span className="truncate">{src.title}</span>
+                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                          </a>
+                        ))}
+                    </div>
+                  ) : null}
 
                   {/* Executed actions receipt */}
                   {msg.actions && msg.actions.length > 0 ? (
@@ -306,11 +407,57 @@ export function ChatConsole({
         </div>
       ) : null}
 
+      {/* Pending multimodal attachments strip */}
+      {pendingAttachments.length > 0 ? (
+        <div className="px-3 py-2 border-t border-cyan-500/15 bg-[#050C1B]/90 flex flex-wrap items-center gap-2">
+          {pendingAttachments.map((att) => (
+            <div
+              key={att.id}
+              className="px-2 py-1 rounded-md bg-black/70 border border-cyan-400/35 text-xs font-mono text-cyan-100 flex items-center gap-1.5"
+            >
+              {att.previewUrl ? (
+                <img
+                  src={att.previewUrl}
+                  alt={att.name}
+                  className="w-5 h-5 rounded object-cover"
+                />
+              ) : (
+                <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              )}
+              <span className="truncate max-w-[140px]">{att.name}</span>
+              <button
+                type="button"
+                onClick={() => onRemoveAttachment(att.id)}
+                aria-label={`Remove ${att.name}`}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       {/* Composer */}
       <form
         onSubmit={handleSubmit}
         className="p-3 border-t border-cyan-500/15 bg-[#040916]/80 flex items-center gap-2"
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={ATTACHMENT_ACCEPT}
+          onChange={(e) => {
+            const selected = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (selected.length > 0) {
+              onAddAttachments(selected);
+            }
+          }}
+          className="hidden"
+        />
+
         <button
           type="button"
           onClick={onToggleVoice}
@@ -322,6 +469,16 @@ export function ChatConsole({
           }`}
         >
           {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          aria-label="Attach image, PDF, or document"
+          title="Attach image, PDF, or document"
+          className="min-h-[44px] min-w-[44px] rounded-lg bg-[#0E1729] text-slate-300 border border-slate-800 hover:border-cyan-400/50 hover:text-cyan-200 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+        >
+          <Paperclip className="w-4 h-4" />
         </button>
 
         <input
@@ -336,7 +493,7 @@ export function ChatConsole({
 
         <button
           type="submit"
-          disabled={!input.trim() || isThinking}
+          disabled={(!input.trim() && pendingAttachments.length === 0) || isThinking}
           aria-label="Send message"
           className={`min-h-[44px] min-w-[44px] px-4 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
             isAmber

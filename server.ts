@@ -12,6 +12,7 @@ import {
   Type,
   type Content,
   type FunctionDeclaration,
+  type Part,
 } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -38,6 +39,31 @@ interface ClientReminder {
 interface ClientHistoryItem {
   role: 'user' | 'assistant';
   text: string;
+}
+
+interface ClientAttachment {
+  id?: string;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  sizeBytes?: number;
+}
+
+interface WeatherQueryContext {
+  lat?: number;
+  lon?: number;
+  city?: string;
+}
+
+interface GroundedSource {
+  title: string;
+  uri: string;
+}
+
+interface GeneratedMedia {
+  dataUrl: string;
+  mimeType: string;
+  prompt: string;
 }
 
 interface AndroidContactMatch {
@@ -70,7 +96,9 @@ interface ExecutedAction {
     | 'whatsapp_action'
     | 'youtube_action'
     | 'media_control'
-    | 'request_permission';
+    | 'request_permission'
+    | 'generate_image'
+    | 'check_weather';
   payload: Record<string, string | boolean | number>;
   summary: string;
 }
@@ -418,41 +446,84 @@ const deviceControlDecl: FunctionDeclaration = {
   },
 };
 
-const webAssistantTools = [
-  {
-    functionDeclarations: [
-      createReminderDecl,
-      completeReminderDecl,
-      saveMemoryDecl,
-      updateMemoryDecl,
-      deleteMemoryDecl,
-      clearMemoryDecl,
-      updateSettingDecl,
-    ],
+const getWeatherDecl: FunctionDeclaration = {
+  name: 'get_weather',
+  description:
+    'Fetch real-time live weather telemetry (temperature, feels-like, humidity, wind, rain probability, daily high/low, and severe weather alerts) for a requested city or the user current location.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      city: {
+        type: Type.STRING,
+        description:
+          'Optional city name (e.g., "Mumbai", "London", "Tokyo"). Omit to use the user current device coordinates or saved city.',
+      },
+    },
   },
+};
+
+const generateImageDecl: FunctionDeclaration = {
+  name: 'generate_image',
+  description:
+    'Generate an AI image from a descriptive prompt, or edit an uploaded/attached image when the user asks to create, generate, draw, visualize, design, or edit an image.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      prompt: {
+        type: Type.STRING,
+        description:
+          'Detailed visual prompt describing the image to generate or the exact edits to apply to the attached image.',
+      },
+      aspectRatio: {
+        type: Type.STRING,
+        description: 'Optional aspect ratio: "1:1", "16:9", "9:16", "4:3", or "3:4".',
+      },
+      editAttachedImage: {
+        type: Type.STRING,
+        description:
+          '"true" if modifying/editing an image attached in this user message; otherwise "false".',
+      },
+    },
+    required: ['prompt'],
+  },
+};
+
+const webFunctionDeclarations: FunctionDeclaration[] = [
+  createReminderDecl,
+  completeReminderDecl,
+  saveMemoryDecl,
+  updateMemoryDecl,
+  deleteMemoryDecl,
+  clearMemoryDecl,
+  updateSettingDecl,
+  getWeatherDecl,
+  generateImageDecl,
+];
+
+const androidFunctionDeclarations: FunctionDeclaration[] = [
+  ...webFunctionDeclarations,
+  launchAppDecl,
+  initiateCallDecl,
+  sendSmsDecl,
+  whatsappActionDecl,
+  youtubeActionDecl,
+  mediaControlDecl,
+  requestPermissionDecl,
+  deviceControlDecl,
+];
+
+const webAssistantTools = [
+  { googleSearch: {} },
+  { functionDeclarations: webFunctionDeclarations },
 ];
 
 const androidAssistantTools = [
-  {
-    functionDeclarations: [
-      createReminderDecl,
-      completeReminderDecl,
-      saveMemoryDecl,
-      updateMemoryDecl,
-      deleteMemoryDecl,
-      clearMemoryDecl,
-      updateSettingDecl,
-      launchAppDecl,
-      initiateCallDecl,
-      sendSmsDecl,
-      whatsappActionDecl,
-      youtubeActionDecl,
-      mediaControlDecl,
-      requestPermissionDecl,
-      deviceControlDecl,
-    ],
-  },
+  { googleSearch: {} },
+  { functionDeclarations: androidFunctionDeclarations },
 ];
+
+const webLiveTools = [{ functionDeclarations: webFunctionDeclarations }];
+const androidLiveTools = [{ functionDeclarations: androidFunctionDeclarations }];
 
 const v1BetaApiKey = process.env.GEMINI_API_KEY;
 export const ttsAi =
@@ -823,33 +894,155 @@ Automatically select the best response mode based on what the user asks—never 
   • User: "YouTube open karo." -> "On it, ${storedUserName}. Opening YouTube."
   • User: "Kya haal hai Jarvis?" -> "All systems running smoothly, ${storedUserName}. Aap bataiye, kya scene hai?"
   • User: "Thank you." -> "Anytime, ${storedUserName}. That's what I'm here for."`,
-    `Knowledge & Continuity: Reason deeply and accurately across Science, Mathematics, Technology, Software & Android Engineering, History, General Knowledge, and Productivity, carrying context smoothly across follow-ups.`,
+    `Knowledge, Live Internet, Weather, Imaging & Multimodal Capabilities:
+- Reason deeply and accurately across Science, Mathematics, Technology, Software & Android Engineering, History, General Knowledge, and Productivity, carrying context smoothly across follow-ups.
+- Live Internet Access (Google Search): Whenever the user asks about current news, live events, sports scores, recent releases, real-time facts, or anything happening recently, use the Google Search tool automatically. Never guess or pretend outdated information is current; state verified current facts naturally in speech-friendly prose.
+- Live Weather (get_weather): Whenever the user asks about current weather, temperature, rain forecast, humidity, or weather alerts for their location or any city, call get_weather immediately and summarize the real telemetry clearly.
+- AI Image Generation & Editing (generate_image): Whenever the user asks you to generate, create, draw, visualize, or edit an image, call generate_image with a clear, rich visual prompt (and editAttachedImage="true" when editing an attached image).
+- Multimodal Intelligence: When the user attaches images, screenshots, PDFs, or text/code documents, inspect every detail of the provided content accurately to answer their questions.`,
     platformRules,
     `Current local ISO timestamp: ${params.currentTimeIso}.`,
     `User's Personal Memory Entries:\n${memoryText}`,
     `User's Active Reminders:\n${reminderText}`,
-    `When the user asks to set a reminder, mark a reminder done, explicitly save/update/delete/clear personal memory, or toggle a supported setting, call the appropriate tool function immediately.`,
+    `When the user asks to set a reminder, mark a reminder done, explicitly save/update/delete/clear personal memory, toggle a supported setting, check weather, or generate/edit an image, call the appropriate tool function immediately.`,
   ].join('\n\n');
+}
+
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+const ALLOWED_TEXT_MIMES = new Set([
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'application/json',
+  'text/javascript',
+  'application/javascript',
+  'text/typescript',
+  'text/html',
+  'text/css',
+]);
+
+interface SanitizedAttachment {
+  name: string;
+  mimeType: string;
+  base64Data: string;
+  isImage: boolean;
+  isPdf: boolean;
+  isText: boolean;
+}
+
+function sanitizeAttachments(rawAttachments: unknown): SanitizedAttachment[] {
+  if (!Array.isArray(rawAttachments)) return [];
+  const results: SanitizedAttachment[] = [];
+
+  for (const raw of rawAttachments.slice(0, 3)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Partial<ClientAttachment>;
+    const baseMime =
+      typeof item.mimeType === 'string'
+        ? item.mimeType.split(';')[0].trim().toLowerCase()
+        : '';
+    const rawMime =
+      baseMime === 'image/jpg' || baseMime === 'image/pjpeg'
+        ? 'image/jpeg'
+        : baseMime;
+    const isImage = ALLOWED_IMAGE_MIMES.has(rawMime);
+    const isPdf = rawMime === 'application/pdf';
+    const isText = ALLOWED_TEXT_MIMES.has(rawMime);
+
+    if (!isImage && !isPdf && !isText) continue;
+
+    let b64 = typeof item.dataBase64 === 'string' ? item.dataBase64.trim() : '';
+    const dataPrefixIdx = b64.indexOf(';base64,');
+    if (dataPrefixIdx !== -1) {
+      b64 = b64.slice(dataPrefixIdx + 8);
+    }
+    b64 = b64.replace(/\s+/g, '');
+
+    if (!b64 || b64.length > 5_700_000 || !/^[A-Za-z0-9+/=]+$/.test(b64)) {
+      continue;
+    }
+
+    const safeName =
+      typeof item.name === 'string' && item.name.trim()
+        ? item.name.trim().replace(/[^\w.\-()\s]/g, '_').slice(0, 80)
+        : 'attachment';
+
+    results.push({
+      name: safeName,
+      mimeType: rawMime,
+      base64Data: b64,
+      isImage,
+      isPdf,
+      isText,
+    });
+  }
+
+  return results;
+}
+
+function buildLatestUserParts(
+  latestMessage: string,
+  attachments: SanitizedAttachment[]
+): Part[] {
+  const parts: Part[] = [];
+  const trimmedText = latestMessage.trim();
+  if (trimmedText) {
+    parts.push({ text: trimmedText });
+  } else if (attachments.length > 0) {
+    parts.push({ text: 'Analyze the attached content and answer clearly.' });
+  }
+
+  for (const att of attachments) {
+    if (att.isImage || att.isPdf) {
+      parts.push({
+        inlineData: {
+          mimeType: att.mimeType,
+          data: att.base64Data,
+        },
+      });
+    } else if (att.isText) {
+      try {
+        const decoded = Buffer.from(att.base64Data, 'base64')
+          .toString('utf8')
+          .replace(/^\uFEFF/, '')
+          .slice(0, 48_000);
+        parts.push({
+          text: `\n--- Attached Document: ${att.name} (${att.mimeType}) ---\n${decoded}\n--- End of Document ---`,
+        });
+      } catch {
+        // Skip invalid text buffer
+      }
+    }
+  }
+
+  return parts;
 }
 
 function normalizeConversationContents(
   history: ClientHistoryItem[],
-  latestMessage: string
+  latestMessage: string,
+  attachments: SanitizedAttachment[] = []
 ): Content[] {
-  const rawTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
+  const rawTurns: Array<{ role: 'user' | 'model'; parts: Part[] }> = [];
 
   for (const item of history.slice(-14)) {
     const cleanText = typeof item?.text === 'string' ? item.text.trim() : '';
     if (!cleanText) continue;
     rawTurns.push({
       role: item.role === 'assistant' ? 'model' : 'user',
-      text: cleanText,
+      parts: [{ text: cleanText }],
     });
   }
 
   rawTurns.push({
     role: 'user',
-    text: latestMessage.trim(),
+    parts: buildLatestUserParts(latestMessage, attachments),
   });
 
   // Drop any leading model turn and merge consecutive same-role turns
@@ -859,16 +1052,77 @@ function normalizeConversationContents(
       continue;
     }
     const prev = merged[merged.length - 1];
-    if (prev && prev.role === turn.role && prev.parts?.[0]?.text) {
-      prev.parts[0].text = `${prev.parts[0].text}\n${turn.text}`;
+    if (
+      prev &&
+      prev.role === turn.role &&
+      prev.parts &&
+      prev.parts.length === 1 &&
+      typeof prev.parts[0]?.text === 'string' &&
+      turn.parts.length === 1 &&
+      typeof turn.parts[0]?.text === 'string'
+    ) {
+      prev.parts[0].text = `${prev.parts[0].text}\n${turn.parts[0].text}`;
+    } else if (prev && prev.role === turn.role && prev.parts) {
+      prev.parts = [...prev.parts, ...turn.parts];
     } else {
       merged.push({
         role: turn.role,
-        parts: [{ text: turn.text }],
+        parts: turn.parts,
       });
     }
   }
 
+  return merged;
+}
+
+function extractGroundedSources(response: {
+  candidates?: Array<{
+    groundingMetadata?: {
+      groundingChunks?: Array<{
+        web?: { uri?: string; title?: string };
+      }>;
+    };
+  }>;
+}): GroundedSource[] {
+  const chunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+  const seen = new Set<string>();
+  const sources: GroundedSource[] = [];
+
+  for (const chunk of chunks) {
+    const rawUri = chunk?.web?.uri;
+    if (typeof rawUri !== 'string' || !rawUri.trim()) continue;
+    try {
+      const parsed = new URL(rawUri.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const safeUri = parsed.toString();
+      if (seen.has(safeUri)) continue;
+      seen.add(safeUri);
+      sources.push({
+        title: (chunk.web?.title || parsed.hostname).trim().slice(0, 140),
+        uri: safeUri,
+      });
+      if (sources.length >= 8) break;
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+
+  return sources;
+}
+
+function mergeGroundedSources(
+  a: GroundedSource[],
+  b: GroundedSource[]
+): GroundedSource[] {
+  const seen = new Set<string>();
+  const merged: GroundedSource[] = [];
+  for (const item of [...a, ...b]) {
+    if (seen.has(item.uri)) continue;
+    seen.add(item.uri);
+    merged.push(item);
+    if (merged.length >= 8) break;
+  }
   return merged;
 }
 
@@ -911,7 +1165,7 @@ function classifyGeminiError(error: unknown): { status: number; message: string 
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   const extraAllowedOrigins = new Set(
     (process.env.CORS_ALLOWED_ORIGINS || '')
@@ -956,7 +1210,25 @@ async function startServer() {
     });
   });
 
-  const weatherCache = new Map<string, { expiresAt: number; data: unknown }>();
+  interface LiveWeatherPayload {
+    locationName: string;
+    temperatureC: number;
+    feelsLikeC: number;
+    humidity: number | null;
+    windKmh: number | null;
+    weatherCode: number;
+    condition: string;
+    isDay: boolean;
+    precipitationProbability: number | null;
+    rainMm: number | null;
+    dailyMaxC: number | null;
+    dailyMinC: number | null;
+    rainForecastSummary: string;
+    alerts: string[];
+    updatedAt: string;
+  }
+
+  const weatherCache = new Map<string, { expiresAt: number; data: LiveWeatherPayload }>();
   const WEATHER_CODE_LABELS: Record<number, string> = {
     0: 'Clear Sky',
     1: 'Mainly Clear',
@@ -981,14 +1253,86 @@ async function startServer() {
     99: 'Severe Storm',
   };
 
-  app.get('/api/system/weather', async (req, res) => {
+  async function reverseGeocodeCity(lat: number, lon: number): Promise<string | null> {
     try {
-      const latParam = typeof req.query.lat === 'string' ? parseFloat(req.query.lat) : NaN;
-      const lonParam = typeof req.query.lon === 'string' ? parseFloat(req.query.lon) : NaN;
-      const cityParam = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+      const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`;
+      const bdcResp = await fetch(bdcUrl, { signal: AbortSignal.timeout(3500) });
+      if (bdcResp.ok) {
+        const bdc = (await bdcResp.json()) as {
+          city?: string;
+          locality?: string;
+          principalSubdivision?: string;
+          countryCode?: string;
+        };
+        const primary = (bdc.city || bdc.locality || '').trim();
+        const region = (bdc.principalSubdivision || bdc.countryCode || '').trim();
+        if (primary) {
+          return region && region.toLowerCase() !== primary.toLowerCase()
+            ? `${primary}, ${region}`
+            : primary;
+        }
+      }
+    } catch {
+      // Fall through to Nominatim
+    }
 
-      let lat = latParam;
-      let lon = lonParam;
+    try {
+      const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=10`;
+      const nomResp = await fetch(nomUrl, {
+        headers: { 'User-Agent': 'JARVIS-Weather-Telemetry/1.0' },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (nomResp.ok) {
+        const nom = (await nomResp.json()) as {
+          address?: {
+            city?: string;
+            town?: string;
+            village?: string;
+            state_district?: string;
+            county?: string;
+            state?: string;
+            country_code?: string;
+          };
+        };
+        const addr = nom.address;
+        const primary = (
+          addr?.city ||
+          addr?.town ||
+          addr?.village ||
+          addr?.state_district ||
+          addr?.county ||
+          ''
+        ).trim();
+        const region = (
+          addr?.state ||
+          addr?.country_code?.toUpperCase() ||
+          ''
+        ).trim();
+        if (primary) {
+          return region && region.toLowerCase() !== primary.toLowerCase()
+            ? `${primary}, ${region}`
+            : primary;
+        }
+      }
+    } catch {
+      // Fall through cleanly
+    }
+
+    return null;
+  }
+
+  async function fetchLiveWeatherData(options: {
+    lat?: number;
+    lon?: number;
+    city?: string;
+  }): Promise<
+    | { ok: true; data: LiveWeatherPayload }
+    | { ok: false; status: number; error: string }
+  > {
+    try {
+      const cityParam = typeof options.city === 'string' ? options.city.trim().slice(0, 80) : '';
+      let lat = typeof options.lat === 'number' ? options.lat : NaN;
+      let lon = typeof options.lon === 'number' ? options.lon : NaN;
       let locationName = cityParam || 'Local Coordinates';
 
       if ((!Number.isFinite(lat) || !Number.isFinite(lon)) && cityParam) {
@@ -997,8 +1341,7 @@ async function startServer() {
         )}&count=1&language=en&format=json`;
         const geoResp = await fetch(geoUrl, { signal: AbortSignal.timeout(6000) });
         if (!geoResp.ok) {
-          res.status(502).json({ error: 'Geocoding service unavailable.' });
-          return;
+          return { ok: false, status: 502, error: 'Geocoding service unavailable.' };
         }
         const geoData = (await geoResp.json()) as {
           results?: Array<{
@@ -1011,8 +1354,7 @@ async function startServer() {
         };
         const hit = geoData.results?.[0];
         if (!hit) {
-          res.status(404).json({ error: `City "${cityParam}" not found.` });
-          return;
+          return { ok: false, status: 404, error: `City "${cityParam}" not found.` };
         }
         lat = hit.latitude;
         lon = hit.longitude;
@@ -1020,22 +1362,28 @@ async function startServer() {
       }
 
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-        res.status(400).json({ error: 'Coordinates (lat, lon) or city name required.' });
-        return;
+        return {
+          ok: false,
+          status: 400,
+          error: 'Coordinates (lat, lon) or city name required.',
+        };
       }
 
       const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
       const cached = weatherCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
-        res.json(cached.data);
-        return;
+        return { ok: true, data: cached.data };
       }
 
-      const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&timezone=auto`;
-      const wxResp = await fetch(forecastUrl, { signal: AbortSignal.timeout(7000) });
+      const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,rain&hourly=precipitation_probability,rain&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&timezone=auto`;
+      const [wxResp, resolvedCity] = await Promise.all([
+        fetch(forecastUrl, { signal: AbortSignal.timeout(7000) }),
+        locationName === 'Local Coordinates'
+          ? reverseGeocodeCity(lat, lon)
+          : Promise.resolve(null),
+      ]);
       if (!wxResp.ok) {
-        res.status(502).json({ error: 'Weather service unavailable.' });
-        return;
+        return { ok: false, status: 502, error: 'Weather service unavailable.' };
       }
 
       const wxJson = (await wxResp.json()) as {
@@ -1046,22 +1394,77 @@ async function startServer() {
           is_day?: number;
           weather_code?: number;
           wind_speed_10m?: number;
+          rain?: number;
+        };
+        hourly?: {
+          precipitation_probability?: number[];
+          rain?: number[];
+        };
+        daily?: {
+          temperature_2m_max?: number[];
+          temperature_2m_min?: number[];
+          precipitation_probability_max?: number[];
         };
         timezone?: string;
       };
 
       const cur = wxJson.current;
       if (!cur || typeof cur.temperature_2m !== 'number') {
-        res.status(502).json({ error: 'Incomplete weather telemetry received.' });
-        return;
+        return { ok: false, status: 502, error: 'Incomplete weather telemetry received.' };
       }
 
       const code = typeof cur.weather_code === 'number' ? cur.weather_code : 0;
-      const payload = {
+      const windKmh = typeof cur.wind_speed_10m === 'number' ? cur.wind_speed_10m : null;
+      const precipProb =
+        typeof wxJson.daily?.precipitation_probability_max?.[0] === 'number'
+          ? wxJson.daily.precipitation_probability_max[0]
+          : typeof wxJson.hourly?.precipitation_probability?.[0] === 'number'
+          ? wxJson.hourly.precipitation_probability[0]
+          : null;
+      const rainMm =
+        typeof cur.rain === 'number'
+          ? cur.rain
+          : typeof wxJson.hourly?.rain?.[0] === 'number'
+          ? wxJson.hourly.rain[0]
+          : null;
+      const dailyMaxC =
+        typeof wxJson.daily?.temperature_2m_max?.[0] === 'number'
+          ? wxJson.daily.temperature_2m_max[0]
+          : null;
+      const dailyMinC =
+        typeof wxJson.daily?.temperature_2m_min?.[0] === 'number'
+          ? wxJson.daily.temperature_2m_min[0]
+          : null;
+
+      const alerts: string[] = [];
+      if ([95, 96, 99].includes(code)) {
+        alerts.push('Thunderstorm / Severe storm advisory');
+      } else if ([65, 81, 82].includes(code)) {
+        alerts.push('Heavy rain advisory');
+      }
+      if (windKmh !== null && windKmh >= 50) {
+        alerts.push(`High wind alert (${Math.round(windKmh)} km/h)`);
+      }
+      if (cur.temperature_2m >= 42) {
+        alerts.push('Extreme heat advisory');
+      } else if (cur.temperature_2m <= 0) {
+        alerts.push('Freezing temperature advisory');
+      }
+      if ((precipProb ?? 0) >= 75 && alerts.length === 0) {
+        alerts.push(`High rain chance (${precipProb}%)`);
+      }
+
+      const rainForecastSummary =
+        precipProb !== null
+          ? `${precipProb}% rain chance${rainMm && rainMm > 0 ? ` · ${rainMm} mm` : ''}`
+          : 'Dry conditions expected';
+
+      const payload: LiveWeatherPayload = {
         locationName:
-          locationName === 'Local Coordinates' && wxJson.timezone
+          resolvedCity ||
+          (locationName === 'Local Coordinates' && wxJson.timezone
             ? wxJson.timezone.split('/').pop()?.replace(/_/g, ' ') || locationName
-            : locationName,
+            : locationName),
         temperatureC: cur.temperature_2m,
         feelsLikeC:
           typeof cur.apparent_temperature === 'number'
@@ -1069,20 +1472,46 @@ async function startServer() {
             : cur.temperature_2m,
         humidity:
           typeof cur.relative_humidity_2m === 'number' ? cur.relative_humidity_2m : null,
-        windKmh: typeof cur.wind_speed_10m === 'number' ? cur.wind_speed_10m : null,
+        windKmh,
         weatherCode: code,
         condition: WEATHER_CODE_LABELS[code] || 'Clear',
         isDay: cur.is_day !== 0,
+        precipitationProbability: precipProb,
+        rainMm,
+        dailyMaxC,
+        dailyMinC,
+        rainForecastSummary,
+        alerts,
         updatedAt: new Date().toISOString(),
       };
 
       weatherCache.set(cacheKey, { expiresAt: Date.now() + 600_000, data: payload });
-      res.json(payload);
+      return { ok: true, data: payload };
     } catch (err) {
-      res.status(502).json({
+      return {
+        ok: false,
+        status: 502,
         error: err instanceof Error ? err.message : 'Unable to fetch real weather data.',
-      });
+      };
     }
+  }
+
+  app.get('/api/system/weather', async (req, res) => {
+    const latParam = typeof req.query.lat === 'string' ? parseFloat(req.query.lat) : NaN;
+    const lonParam = typeof req.query.lon === 'string' ? parseFloat(req.query.lon) : NaN;
+    const cityParam = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+
+    const result = await fetchLiveWeatherData({
+      lat: Number.isFinite(latParam) ? latParam : undefined,
+      lon: Number.isFinite(lonParam) ? lonParam : undefined,
+      city: cityParam || undefined,
+    });
+
+    if (result.ok === false) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result.data);
   });
 
   app.get('/api/system/telemetry', async (_req, res) => {
@@ -1538,11 +1967,64 @@ async function startServer() {
     });
   }
 
+  async function generateJarvisImage(params: {
+    ai: GoogleGenAI;
+    prompt: string;
+    aspectRatio?: string;
+    editAttachedImage?: boolean;
+    attachments: SanitizedAttachment[];
+  }): Promise<GeneratedMedia> {
+    const allowedAspectRatios = new Set(['1:1', '16:9', '9:16', '4:3', '3:4']);
+    const aspectRatio =
+      params.aspectRatio && allowedAspectRatios.has(params.aspectRatio)
+        ? params.aspectRatio
+        : undefined;
+
+    const imageAttachments = params.attachments.filter((a) => a.isImage);
+    const parts: Part[] = [];
+    if (params.editAttachedImage && imageAttachments.length > 0) {
+      for (const img of imageAttachments.slice(0, 2)) {
+        parts.push({
+          inlineData: {
+            mimeType: img.mimeType,
+            data: img.base64Data,
+          },
+        });
+      }
+    }
+    parts.push({ text: params.prompt });
+
+    const imgResponse = await params.ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite-image',
+      contents: [{ role: 'user', parts }],
+      config: {
+        responseModalities: ['IMAGE', 'TEXT'],
+        ...(aspectRatio ? { imageConfig: { aspectRatio } } : {}),
+      },
+    });
+
+    const respParts = imgResponse.candidates?.[0]?.content?.parts ?? [];
+    for (const part of respParts) {
+      if ((part as { thought?: boolean }).thought) continue;
+      const inline = part.inlineData;
+      if (inline?.data) {
+        const mimeType = inline.mimeType || 'image/png';
+        return {
+          dataUrl: `data:${mimeType};base64,${inline.data}`,
+          mimeType,
+          prompt: params.prompt,
+        };
+      }
+    }
+
+    throw new Error('Image model did not return image data.');
+  }
+
   async function chatViaGeminiLive(params: {
     client: GoogleGenAI;
     contents: Content[];
     systemInstruction: string;
-    tools: typeof webAssistantTools;
+    tools: typeof webLiveTools;
   }): Promise<{ reply: string; actions: ExecutedAction[] }> {
     const actions: ExecutedAction[] = [];
     let transcript = '';
@@ -1708,7 +2190,7 @@ async function startServer() {
 
     try {
       const {
-        message,
+        message = '',
         history = [],
         memories = [],
         reminders = [],
@@ -1716,6 +2198,8 @@ async function startServer() {
         currentTimeIso = new Date().toISOString(),
         platform = 'web',
         androidContext,
+        attachments: rawAttachments,
+        weatherContext,
       } = req.body as {
         message?: string;
         history?: ClientHistoryItem[];
@@ -1725,10 +2209,15 @@ async function startServer() {
         currentTimeIso?: string;
         platform?: 'web' | 'android';
         androidContext?: AndroidDeviceContext;
+        attachments?: ClientAttachment[];
+        weatherContext?: WeatherQueryContext;
       };
 
-      if (!message || typeof message !== 'string' || !message.trim()) {
-        res.status(400).json({ error: 'Message text is required.' });
+      const cleanMessage = typeof message === 'string' ? message.trim() : '';
+      const sanitizedAttachments = sanitizeAttachments(rawAttachments);
+
+      if (!cleanMessage && sanitizedAttachments.length === 0) {
+        res.status(400).json({ error: 'Message text or attachment is required.' });
         return;
       }
 
@@ -1736,6 +2225,8 @@ async function startServer() {
         platform === 'android' ? 'android' : 'web';
       const activeTools =
         activePlatform === 'android' ? androidAssistantTools : webAssistantTools;
+      const activeLiveTools =
+        activePlatform === 'android' ? androidLiveTools : webLiveTools;
 
       const sanitizedAndroidContext: AndroidDeviceContext | undefined =
         activePlatform === 'android' && androidContext && typeof androidContext === 'object'
@@ -1768,7 +2259,11 @@ async function startServer() {
             }
           : undefined;
 
-      const contents = normalizeConversationContents(history, message);
+      const contents = normalizeConversationContents(
+        history,
+        cleanMessage,
+        sanitizedAttachments
+      );
 
       const systemInstruction = formatSystemInstruction({
         userName,
@@ -1798,6 +2293,7 @@ async function startServer() {
               config: {
                 systemInstruction,
                 tools: activeTools,
+                toolConfig: { includeServerSideToolInvocations: true },
                 ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}),
               },
             });
@@ -1826,14 +2322,151 @@ async function startServer() {
         const firstResponse = await callModelWithRetry(contents);
 
         const actions: ExecutedAction[] = [];
+        const generatedImages: GeneratedMedia[] = [];
+        let sources = extractGroundedSources(firstResponse);
         const functionCalls = firstResponse.functionCalls;
 
         if (functionCalls && functionCalls.length > 0) {
           const modelContent = firstResponse.candidates?.[0]?.content;
-          const functionResponseParts = executeJarvisToolCalls(
-            functionCalls,
-            actions
-          ).map((fn) => ({ functionResponse: fn }));
+          const syncCalls: typeof functionCalls = [];
+          const functionResponseParts: Array<{
+            functionResponse: {
+              id?: string;
+              name: string;
+              response: Record<string, unknown>;
+            };
+          }> = [];
+
+          for (const call of functionCalls) {
+            const rawArgs = (call.args ?? {}) as Record<string, unknown>;
+            if (call.name === 'get_weather') {
+              const requestedCity =
+                typeof rawArgs.city === 'string' ? rawArgs.city.trim() : '';
+              const wxRes = await fetchLiveWeatherData(
+                requestedCity
+                  ? { city: requestedCity }
+                  : {
+                      lat:
+                        typeof weatherContext?.lat === 'number'
+                          ? weatherContext.lat
+                          : undefined,
+                      lon:
+                        typeof weatherContext?.lon === 'number'
+                          ? weatherContext.lon
+                          : undefined,
+                      city:
+                        typeof weatherContext?.city === 'string'
+                          ? weatherContext.city
+                          : undefined,
+                    }
+              );
+              if (wxRes.ok) {
+                actions.push({
+                  type: 'check_weather',
+                  payload: {
+                    locationName: wxRes.data.locationName,
+                    temperatureC: wxRes.data.temperatureC,
+                    condition: wxRes.data.condition,
+                  },
+                  summary: `Checked weather for ${wxRes.data.locationName} (${Math.round(
+                    wxRes.data.temperatureC
+                  )}°C)`,
+                });
+                functionResponseParts.push({
+                  functionResponse: {
+                    id: call.id,
+                    name: 'get_weather',
+                    response: { result: wxRes.data },
+                  },
+                });
+              } else {
+                functionResponseParts.push({
+                  functionResponse: {
+                    id: call.id,
+                    name: 'get_weather',
+                    response: {
+                      result: {
+                        ok: false,
+                        error: wxRes.error,
+                        hint: 'Ask the user to tap Locate or specify a city name.',
+                      },
+                    },
+                  },
+                });
+              }
+            } else if (call.name === 'generate_image') {
+              const prompt =
+                typeof rawArgs.prompt === 'string' && rawArgs.prompt.trim()
+                  ? rawArgs.prompt.trim()
+                  : cleanMessage;
+              const aspectRatio =
+                typeof rawArgs.aspectRatio === 'string'
+                  ? rawArgs.aspectRatio.trim()
+                  : undefined;
+              const editAttachedImage =
+                rawArgs.editAttachedImage === true ||
+                rawArgs.editAttachedImage === 'true' ||
+                (sanitizedAttachments.some((a) => a.isImage) &&
+                  /\b(edit|change|modify|add|remove|replace|style|recolor|make it)\b/i.test(
+                    cleanMessage
+                  ));
+
+              try {
+                const media = await generateJarvisImage({
+                  ai,
+                  prompt,
+                  aspectRatio,
+                  editAttachedImage,
+                  attachments: sanitizedAttachments,
+                });
+                generatedImages.push(media);
+                actions.push({
+                  type: 'generate_image',
+                  payload: { prompt: prompt.slice(0, 140) },
+                  summary: `Generated visual: "${prompt.slice(0, 60)}"`,
+                });
+                functionResponseParts.push({
+                  functionResponse: {
+                    id: call.id,
+                    name: 'generate_image',
+                    response: {
+                      result: {
+                        ok: true,
+                        prompt,
+                        renderedInUi: true,
+                      },
+                    },
+                  },
+                });
+              } catch (imgErr) {
+                const imgMsg =
+                  imgErr instanceof Error
+                    ? imgErr.message
+                    : 'Image generation failed.';
+                functionResponseParts.push({
+                  functionResponse: {
+                    id: call.id,
+                    name: 'generate_image',
+                    response: {
+                      result: {
+                        ok: false,
+                        error: imgMsg,
+                      },
+                    },
+                  },
+                });
+              }
+            } else {
+              syncCalls.push(call);
+            }
+          }
+
+          if (syncCalls.length > 0) {
+            const syncResults = executeJarvisToolCalls(syncCalls, actions);
+            for (const fn of syncResults) {
+              functionResponseParts.push({ functionResponse: fn });
+            }
+          }
 
           if (modelContent) {
             const followUpResponse = await callModelWithRetry([
@@ -1844,6 +2477,11 @@ async function startServer() {
                 parts: functionResponseParts,
               },
             ]);
+
+            sources = mergeGroundedSources(
+              sources,
+              extractGroundedSources(followUpResponse)
+            );
 
             const followUpReply =
               followUpResponse.text?.trim() ||
@@ -1859,6 +2497,8 @@ async function startServer() {
             res.json({
               reply: followUpReply,
               actions,
+              ...(generatedImages.length > 0 ? { generatedImages } : {}),
+              ...(sources.length > 0 ? { sources } : {}),
             });
             return;
           }
@@ -1875,6 +2515,8 @@ async function startServer() {
         res.json({
           reply: replyText,
           actions,
+          ...(generatedImages.length > 0 ? { generatedImages } : {}),
+          ...(sources.length > 0 ? { sources } : {}),
         });
         return;
       } catch (primaryErr) {
@@ -1892,11 +2534,20 @@ async function startServer() {
           throw primaryErr;
         }
 
+        const liveContents: Content[] = contents.map((turn) => ({
+          ...turn,
+          parts: (turn.parts ?? []).map((p) =>
+            p.inlineData && p.inlineData.mimeType === 'application/pdf'
+              ? { text: '[Attached PDF document could not be streamed in Live audio fallback.]' }
+              : p
+          ),
+        }));
+
         const liveResult = await chatViaGeminiLive({
           client: liveClient,
-          contents,
+          contents: liveContents,
           systemInstruction,
-          tools: activeTools,
+          tools: activeLiveTools,
         });
 
         res.json({

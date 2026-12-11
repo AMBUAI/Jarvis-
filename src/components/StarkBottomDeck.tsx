@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
+  FileText,
   Mic,
   MicOff,
+  Paperclip,
   Pause,
   Play,
   Send,
@@ -11,9 +13,16 @@ import {
   Square,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
+import { ATTACHMENT_ACCEPT } from '../services/attachmentHelper';
 import type { HudAudioState } from '../services/hudAudioPlayer';
-import type { ReactorState, SpeechLanguage, WorkspaceView } from '../types/jarvis';
+import type {
+  ChatAttachment,
+  ReactorState,
+  SpeechLanguage,
+  WorkspaceView,
+} from '../types/jarvis';
 
 interface StarkBottomDeckProps {
   reactorState: ReactorState;
@@ -22,6 +31,9 @@ interface StarkBottomDeckProps {
   spectrumBands: number[];
   audioLevel: number;
   audioState: HudAudioState;
+  pendingAttachments: ChatAttachment[];
+  onAddAttachments: (files: FileList | File[] | null) => void;
+  onRemoveAttachment: (id: string) => void;
   onSendMessage: (text: string) => void;
   onToggleVoice: () => void;
   onToggleMute: () => void;
@@ -39,6 +51,9 @@ export function StarkBottomDeck({
   spectrumBands,
   audioLevel,
   audioState,
+  pendingAttachments,
+  onAddAttachments,
+  onRemoveAttachment,
   onSendMessage,
   onToggleVoice,
   onToggleMute,
@@ -49,6 +64,7 @@ export function StarkBottomDeck({
   onOpenSettings,
 }: StarkBottomDeckProps) {
   const [input, setInput] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isError = reactorState === 'error';
   const isListening = reactorState === 'listening';
   const isThinking = reactorState === 'thinking';
@@ -69,8 +85,8 @@ export function StarkBottomDeck({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || isThinking) return;
-    onSendMessage(trimmed);
+    if ((!trimmed && pendingAttachments.length === 0) || isThinking) return;
+    onSendMessage(trimmed || 'Analyze the attached file.');
     setInput('');
   }
 
@@ -81,6 +97,36 @@ export function StarkBottomDeck({
         isError ? 'stark-panel-alert' : 'border-cyan-400/35'
       }`}
     >
+      {pendingAttachments.length > 0 ? (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5">
+          {pendingAttachments.map((att) => (
+            <div
+              key={att.id}
+              className="px-2 py-1 rounded bg-black/75 border border-cyan-400/35 text-[11px] font-mono text-cyan-100 flex items-center gap-1.5"
+            >
+              {att.previewUrl ? (
+                <img
+                  src={att.previewUrl}
+                  alt={att.name}
+                  className="w-4 h-4 rounded object-cover"
+                />
+              ) : (
+                <FileText className="w-3 h-3 text-cyan-300 shrink-0" />
+              )}
+              <span className="truncate max-w-[130px]">{att.name}</span>
+              <button
+                type="button"
+                onClick={() => onRemoveAttachment(att.id)}
+                aria-label={`Remove ${att.name}`}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       <div className="flex flex-col xl:flex-row items-stretch xl:items-center gap-2.5">
         {/* Left: Audio Spectrum Visualizer + Music Controls */}
         <div className="hidden md:flex items-center gap-3 shrink-0 pr-2 border-r border-cyan-400/20">
@@ -152,6 +198,21 @@ export function StarkBottomDeck({
           onSubmit={handleSubmit}
           className="flex-1 flex flex-wrap sm:flex-nowrap items-center gap-2"
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ATTACHMENT_ACCEPT}
+            onChange={(e) => {
+              const selected = e.target.files ? Array.from(e.target.files) : [];
+              e.target.value = '';
+              if (selected.length > 0) {
+                onAddAttachments(selected);
+              }
+            }}
+            className="hidden"
+          />
+
           <button
             type="button"
             onClick={onToggleVoice}
@@ -172,6 +233,16 @@ export function StarkBottomDeck({
             </span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            aria-label="Attach image, PDF, or document"
+            title="Attach image, PDF, or document"
+            className="min-h-[44px] min-w-[44px] rounded-lg border border-cyan-400/35 bg-black/65 text-cyan-200 hover:border-cyan-300 hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+          >
+            <Paperclip className="w-4 h-4" />
+          </button>
+
           <input
             type="text"
             value={input}
@@ -185,7 +256,7 @@ export function StarkBottomDeck({
           <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end shrink-0">
             <button
               type="submit"
-              disabled={!input.trim() || isThinking}
+              disabled={(!input.trim() && pendingAttachments.length === 0) || isThinking}
               aria-label="Send command"
               className="min-h-[44px] flex-1 sm:flex-initial px-4 rounded-lg border border-cyan-300/75 bg-cyan-400/18 text-cyan-100 hover:bg-cyan-400/28 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-[0_0_12px_rgba(34,211,238,0.2)] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >

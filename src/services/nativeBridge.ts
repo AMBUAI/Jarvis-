@@ -14,6 +14,7 @@ export interface NativeDeviceCapabilities {
   smsPermission: string;
   cameraPermission: string;
   contactsPermission: string;
+  locationPermission?: string;
 }
 
 export interface NativeVoiceDescriptor {
@@ -101,19 +102,24 @@ export interface JarvisDeviceControlBridge {
     reason?: string;
   }>;
   requestAndroidPermission(options: {
-    permission: 'call' | 'sms' | 'camera' | 'contacts';
+    permission: 'call' | 'sms' | 'camera' | 'contacts' | 'location';
   }): Promise<{
     permission: string;
     granted: boolean;
   }>;
-  exportBackupJson(options: {
-    filename: string;
-    content: string;
+  getLocationStatus(): Promise<{
+    permissionState: string;
+    servicesEnabled: boolean;
+  }>;
+  getDeviceLocation(options?: {
+    requestPermission?: boolean;
   }): Promise<{
-    exported: boolean;
-    savedToDownloads: boolean;
-    shared: boolean;
-    filename: string;
+    status: 'granted' | 'denied' | 'unavailable' | 'timeout';
+    permissionState?: string;
+    lat?: number;
+    lon?: number;
+    accuracy?: number;
+    reason?: string;
   }>;
   getDeviceCapabilities(): Promise<NativeDeviceCapabilities>;
 }

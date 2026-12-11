@@ -207,8 +207,9 @@ export function RightTelemetryStack({
             <button
               type="button"
               onClick={onRequestWeatherLocation}
-              title="Detect local weather coordinates"
-              className="min-h-[28px] px-2 rounded border border-cyan-400/35 bg-cyan-400/10 text-[10px] font-mono text-cyan-200 hover:bg-cyan-400/20 flex items-center gap-1 cursor-pointer"
+              disabled={weather.status === 'loading'}
+              title="Detect local weather coordinates via GPS"
+              className="min-h-[28px] px-2 rounded border border-cyan-400/35 bg-cyan-400/10 text-[10px] font-mono text-cyan-200 hover:bg-cyan-400/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
             >
               <MapPin className="w-3 h-3" />
               <span>Locate</span>
@@ -250,45 +251,70 @@ export function RightTelemetryStack({
         ) : null}
 
         {weather.status === 'ready' && typeof weather.temperatureC === 'number' ? (
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-10 h-10 rounded-lg bg-cyan-400/10 border border-cyan-400/30 flex items-center justify-center shrink-0">
-                <AnimatedWeatherGlyph
-                  code={weather.weatherCode}
-                  isDay={weather.isDay}
-                />
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-lg bg-cyan-400/10 border border-cyan-400/30 flex items-center justify-center shrink-0">
+                  <AnimatedWeatherGlyph
+                    code={weather.weatherCode}
+                    isDay={weather.isDay}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="font-mono tabular-nums text-xl font-bold text-white leading-none">
+                    {Math.round(weather.temperatureC)}°C
+                  </p>
+                  <p className="text-[11px] text-cyan-200 truncate mt-0.5">
+                    {weather.condition}
+                  </p>
+                  <p className="text-[10px] font-mono text-slate-400 truncate">
+                    {weather.locationName}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="font-mono tabular-nums text-xl font-bold text-white leading-none">
-                  {Math.round(weather.temperatureC)}°C
+
+              <div className="text-right font-mono tabular-nums text-[10px] text-slate-300 shrink-0 space-y-0.5">
+                <p>
+                  Hum:{' '}
+                  <span className="text-cyan-200">
+                    {weather.humidity !== null && weather.humidity !== undefined
+                      ? `${weather.humidity}%`
+                      : '—'}
+                  </span>
                 </p>
-                <p className="text-[11px] text-cyan-200 truncate mt-0.5">
-                  {weather.condition}
+                <p>
+                  Wind:{' '}
+                  <span className="text-cyan-200">
+                    {weather.windKmh !== null && weather.windKmh !== undefined
+                      ? `${Math.round(weather.windKmh)} km/h`
+                      : '—'}
+                  </span>
                 </p>
-                <p className="text-[10px] font-mono text-slate-400 truncate">
-                  {weather.locationName}
-                </p>
+                {weather.precipitationProbability !== null &&
+                weather.precipitationProbability !== undefined ? (
+                  <p>
+                    Rain:{' '}
+                    <span className="text-cyan-200">
+                      {weather.precipitationProbability}%
+                    </span>
+                  </p>
+                ) : null}
               </div>
             </div>
 
-            <div className="text-right font-mono tabular-nums text-[10px] text-slate-300 shrink-0 space-y-0.5">
-              <p>
-                Hum:{' '}
-                <span className="text-cyan-200">
-                  {weather.humidity !== null && weather.humidity !== undefined
-                    ? `${weather.humidity}%`
-                    : '—'}
-                </span>
+            {weather.alerts && weather.alerts.length > 0 ? (
+              <p className="text-[10px] font-mono text-amber-300 truncate border-t border-amber-400/20 pt-1">
+                Alert: {weather.alerts[0]}
               </p>
-              <p>
-                Wind:{' '}
-                <span className="text-cyan-200">
-                  {weather.windKmh !== null && weather.windKmh !== undefined
-                    ? `${Math.round(weather.windKmh)} km/h`
-                    : '—'}
-                </span>
+            ) : weather.dailyMaxC !== null &&
+              weather.dailyMaxC !== undefined &&
+              weather.dailyMinC !== null &&
+              weather.dailyMinC !== undefined ? (
+              <p className="text-[10px] font-mono text-slate-400 truncate border-t border-cyan-400/15 pt-1">
+                H {Math.round(weather.dailyMaxC)}° / L {Math.round(weather.dailyMinC)}°
+                {weather.rainForecastSummary ? ` · ${weather.rainForecastSummary}` : ''}
               </p>
-            </div>
+            ) : null}
           </div>
         ) : weather.status === 'loading' ? (
           <div className="flex items-center gap-2 py-1 text-xs font-mono text-cyan-200">
@@ -297,8 +323,8 @@ export function RightTelemetryStack({
           </div>
         ) : (
           <div className="space-y-1">
-            <p className="text-xs text-slate-300">
-              {weather.error || 'Grant location or enter a city for real atmospheric telemetry.'}
+            <p className={`text-xs leading-snug ${weather.error ? 'text-amber-200/90' : 'text-slate-300'}`}>
+              {weather.error || 'Tap Locate for GPS weather or City to search manually.'}
             </p>
           </div>
         )}

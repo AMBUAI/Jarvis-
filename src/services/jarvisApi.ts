@@ -1,6 +1,9 @@
 import type {
   AndroidDeviceContext,
+  ChatAttachment,
   ChatMessage,
+  GeneratedMedia,
+  GroundedSource,
   JarvisAction,
   MemoryItem,
   ReminderItem,
@@ -11,6 +14,8 @@ import { nativeBridge } from './nativeBridge';
 export interface JarvisChatResponse {
   reply: string;
   actions: JarvisAction[];
+  generatedImages?: GeneratedMedia[];
+  sources?: GroundedSource[];
   offlineGenerated?: boolean;
 }
 
@@ -19,7 +24,12 @@ const DEFAULT_NATIVE_API_BASE =
   'https://ais-pre-lzn4i3x5zjjl77m42swbqm-970521393328.asia-northeast1.run.app';
 
 export function resolveApiBaseUrl(configuredBackendUrl?: string): string {
-  const trimmed = (configuredBackendUrl || '').trim().replace(/\/+$/, '');
+  let trimmed = (configuredBackendUrl || '').trim().replace(/\/+$/, '');
+  if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+    trimmed = trimmed.startsWith('localhost') || /^\d+\.\d+\.\d+\.\d+/.test(trimmed)
+      ? `http://${trimmed}`
+      : `https://${trimmed}`;
+  }
   if (trimmed) return trimmed;
   if (nativeBridge.isNativePlatform()) {
     return DEFAULT_NATIVE_API_BASE.replace(/\/+$/, '');
@@ -30,18 +40,56 @@ export function resolveApiBaseUrl(configuredBackendUrl?: string): string {
 export async function checkServerHealth(configuredBackendUrl?: string): Promise<{
   reachable: boolean;
   geminiConfigured: boolean;
+  url: string;
+  statusCode?: number;
+  error?: string;
 }> {
+  const base = resolveApiBaseUrl(configuredBackendUrl);
+  const target = `${base}/api/health`;
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 5000);
-    const base = resolveApiBaseUrl(configuredBackendUrl);
-    const res = await fetch(`${base}/api/health`, { signal: controller.signal });
+    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const res = await fetch(target, { signal: controller.signal });
     window.clearTimeout(timer);
-    if (!res.ok) return { reachable: false, geminiConfigured: false };
+    if (!res.ok) {
+      return {
+        reachable: false,
+        geminiConfigured: false,
+        url: base || 'same-origin',
+        statusCode: res.status,
+        error:
+          res.status === 404 || res.status === 401 || res.status === 403
+            ? `Server returned HTTP ${res.status}. Publish the app and paste your live URL in Settings.`
+            : `Server returned HTTP ${res.status}.`,
+      };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return {
+        reachable: false,
+        geminiConfigured: false,
+        url: base || 'same-origin',
+        statusCode: res.status,
+        error: 'Endpoint returned HTML instead of JSON API (likely gated preview/login page).',
+      };
+    }
     const data = (await res.json()) as { geminiConfigured?: boolean };
-    return { reachable: true, geminiConfigured: Boolean(data.geminiConfigured) };
-  } catch {
-    return { reachable: false, geminiConfigured: false };
+    return {
+      reachable: true,
+      geminiConfigured: Boolean(data.geminiConfigured),
+      url: base || 'same-origin',
+      statusCode: res.status,
+    };
+  } catch (err) {
+    return {
+      reachable: false,
+      geminiConfigured: false,
+      url: base || 'same-origin',
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Connection timed out after 7 seconds.'
+          : 'Unable to reach backend server URL.',
+    };
   }
 }
 
@@ -53,9 +101,11 @@ export async function sendJarvisChat(params: {
   userName: string;
   backendUrl?: string;
   androidContext?: AndroidDeviceContext;
+  attachments?: ChatAttachment[];
+  weatherContext?: { lat?: number; lon?: number; city?: string };
 }): Promise<JarvisChatResponse> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 55_000);
+  const timeout = window.setTimeout(() => controller.abort(), 75_000);
 
   try {
     const cleanHistory = params.history
@@ -92,6 +142,18 @@ export async function sendJarvisChat(params: {
         currentTimeIso: new Date().toISOString(),
         platform: nativeBridge.isNativeAndroid() ? 'android' : 'web',
         ...(params.androidContext ? { androidContext: params.androidContext } : {}),
+        ...(params.attachments && params.attachments.length > 0
+          ? {
+              attachments: params.attachments.map((att) => ({
+                id: att.id,
+                name: att.name,
+                mimeType: att.mimeType,
+                dataBase64: att.dataBase64,
+                sizeBytes: att.sizeBytes,
+              })),
+            }
+          : {}),
+        ...(params.weatherContext ? { weatherContext: params.weatherContext } : {}),
       }),
     });
 
@@ -99,6 +161,8 @@ export async function sendJarvisChat(params: {
     let data: {
       reply?: string;
       actions?: JarvisAction[];
+      generatedImages?: GeneratedMedia[];
+      sources?: GroundedSource[];
       error?: string;
     } = {};
 
@@ -118,10 +182,16 @@ export async function sendJarvisChat(params: {
     return {
       reply: data.reply || 'No response received.',
       actions: Array.isArray(data.actions) ? data.actions : [],
+      ...(Array.isArray(data.generatedImages) && data.generatedImages.length > 0
+        ? { generatedImages: data.generatedImages }
+        : {}),
+      ...(Array.isArray(data.sources) && data.sources.length > 0
+        ? { sources: data.sources }
+        : {}),
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Request timed out after 55 seconds. Please try again.');
+      throw new Error('Request timed out after 75 seconds. Please try again.');
     }
     throw err;
   } finally {
@@ -215,11 +285,32 @@ export function processOfflineCommand(params: {
   memories: MemoryItem[];
   reminders: ReminderItem[];
   userName: string;
+  attachmentsCount?: number;
 }): JarvisChatResponse {
   const raw = params.message.trim();
   const lower = raw.toLowerCase();
   const name = params.userName || 'Sir';
   const isAndroid = nativeBridge.isNativeAndroid();
+
+  if (params.attachmentsCount && params.attachmentsCount > 0) {
+    return {
+      reply: `Cloud multimodal analysis for images, PDFs, and documents requires an active online connection to your J.A.R.V.I.S. server, ${name}.`,
+      actions: [],
+      offlineGenerated: true,
+    };
+  }
+
+  if (
+    /\b(generate|create|draw|make|design)\s+(?:an?\s+)?(?:image|picture|photo|art|illustration|wallpaper|logo)\b/i.test(
+      lower
+    )
+  ) {
+    return {
+      reply: `AI image generation requires an active online connection to the J.A.R.V.I.S. Gemini server, ${name}.`,
+      actions: [],
+      offlineGenerated: true,
+    };
+  }
 
   // Offline Native Device Controls (works directly in Stage 2 Android APK without internet)
   const flashOnMatch = /\b(?:turn\s+on|enable|activate)\s+(?:the\s+)?(?:flashlight|torch)\b|\b(?:flashlight|torch)\s+on\b/.test(

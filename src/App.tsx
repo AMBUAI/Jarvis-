@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   BellRing,
   Check,
+  Download,
+  ExternalLink,
   Loader2,
   MessageSquare,
   Mic,
@@ -37,6 +39,10 @@ import { VoiceSettingsPanel } from './components/VoiceSettingsPanel';
 import { WifiNetworkPanel } from './components/WifiNetworkPanel';
 import { hudAudioPlayer, type HudAudioState } from './services/hudAudioPlayer';
 import {
+  isSafeHttpUri,
+  processSelectedFiles,
+} from './services/attachmentHelper';
+import {
   checkServerHealth,
   processOfflineCommand,
   sendJarvisChat,
@@ -47,18 +53,23 @@ import { soundService } from './services/soundService';
 import { speechService } from './services/speechService';
 import { DEFAULT_SETTINGS, storageService } from './services/storageService';
 import {
+  clearSavedWeatherCity,
+  clearSavedWeatherCoords,
   collectRealBrowserTelemetry,
+  detectDeviceLocation,
   fetchRealWeather,
   getSavedWeatherCity,
   getSavedWeatherCoords,
+  getStoredLocationPermissionStatus,
+  isLocationPermissionGrantedSilently,
   measureJarvisLocalStorageKb,
   probeServerTelemetry,
-  requestGeolocationCoords,
   saveWeatherCity,
 } from './services/telemetryService';
 import type {
   AndroidContactMatch,
   AndroidDeviceContext,
+  ChatAttachment,
   ChatMessage,
   JarvisAction,
   JarvisBackupPayload,
@@ -100,6 +111,7 @@ export default function App() {
   );
   const [serverReachable, setServerReachable] = useState<boolean>(true);
   const [geminiConfigured, setGeminiConfigured] = useState<boolean>(true);
+  const [serverHealthError, setServerHealthError] = useState<string | null>(null);
 
   const [isListening, setIsListening] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
@@ -120,6 +132,7 @@ export default function App() {
     hudAudioPlayer.getState()
   );
   const [weather, setWeather] = useState<WeatherTelemetry>({ status: 'idle' });
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [telemetry, setTelemetry] = useState<RealSystemTelemetry>(() => ({
     hardwareConcurrency:
       typeof navigator !== 'undefined' ? navigator.hardwareConcurrency ?? null : null,
@@ -151,6 +164,8 @@ export default function App() {
   const memoriesRef = useRef<MemoryItem[]>(memories);
   const remindersRef = useRef<ReminderItem[]>(reminders);
   const settingsRef = useRef<JarvisSettings>(settings);
+  const pendingAttachmentsRef = useRef<ChatAttachment[]>(pendingAttachments);
+  const weatherRef = useRef<WeatherTelemetry>(weather);
   const wakeArmedUntilRef = useRef<number>(0);
   const installedAppsRef = useRef<string[]>([]);
   const deviceCapsRef = useRef<{
@@ -169,6 +184,8 @@ export default function App() {
   memoriesRef.current = memories;
   remindersRef.current = reminders;
   settingsRef.current = settings;
+  pendingAttachmentsRef.current = pendingAttachments;
+  weatherRef.current = weather;
 
   const activeViewRef = useRef<WorkspaceView>(activeView);
   const activeSidebarModuleRef = useRef<SidebarModuleId | null>(activeSidebarModule);
@@ -369,9 +386,9 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, []);
 
-  // Real Weather Sensor loader (Geolocation when granted / saved coordinates / saved city)
+  // Real Weather Sensor loader (GPS auto-detection when granted / Locate tap / manual city backup)
   const loadWeatherWithCoords = useCallback(async (lat: number, lon: number) => {
-    setWeather((prev) => ({ ...prev, status: 'loading' }));
+    setWeather((prev) => ({ ...prev, status: 'loading', error: undefined }));
     const result = await fetchRealWeather({
       backendUrl: settingsRef.current.backendUrl,
       lat,
@@ -381,8 +398,9 @@ export default function App() {
   }, []);
 
   const loadWeatherWithCity = useCallback(async (city: string) => {
+    clearSavedWeatherCoords();
     saveWeatherCity(city);
-    setWeather((prev) => ({ ...prev, status: 'loading' }));
+    setWeather((prev) => ({ ...prev, status: 'loading', error: undefined }));
     const result = await fetchRealWeather({
       backendUrl: settingsRef.current.backendUrl,
       city,
@@ -391,54 +409,99 @@ export default function App() {
   }, []);
 
   const handleRequestWeatherLocation = useCallback(async () => {
-    setWeather((prev) => ({ ...prev, status: 'loading' }));
-    const coords = await requestGeolocationCoords();
-    if (coords) {
-      await loadWeatherWithCoords(coords.lat, coords.lon);
-    } else {
+    setWeather((prev) => ({ ...prev, status: 'loading', error: undefined }));
+    const detected = await detectDeviceLocation({ requestPermission: true });
+
+    if (
+      detected.status === 'granted' &&
+      typeof detected.lat === 'number' &&
+      typeof detected.lon === 'number'
+    ) {
+      clearSavedWeatherCity();
+      await loadWeatherWithCoords(detected.lat, detected.lon);
+      return;
+    }
+
+    if (detected.status === 'denied') {
       setWeather({
         status: 'needs_location',
-        error: 'Location permission denied. Tap City to enter your city.',
+        error:
+          detected.message ||
+          'Location permission was denied. Tap City to enter your city manually.',
       });
+      return;
     }
+
+    setWeather({
+      status: 'unavailable',
+      error:
+        detected.message ||
+        'Location services are unavailable. Tap City to enter your city manually.',
+    });
   }, [loadWeatherWithCoords]);
 
   useEffect(() => {
     if (!isEffectiveOnline) return;
-    const savedCity = getSavedWeatherCity();
-    const savedCoords = getSavedWeatherCoords();
-    if (savedCoords) {
-      void loadWeatherWithCoords(savedCoords.lat, savedCoords.lon);
-      return;
-    }
-    if (savedCity) {
-      void loadWeatherWithCity(savedCity);
-      return;
-    }
-    if (
-      typeof navigator !== 'undefined' &&
-      navigator.permissions &&
-      typeof navigator.permissions.query === 'function'
-    ) {
-      void navigator.permissions
-        .query({ name: 'geolocation' })
-        .then((perm) => {
-          if (perm.state === 'granted') {
-            void handleRequestWeatherLocation();
-          } else {
-            setWeather({ status: 'needs_location' });
-          }
-        })
-        .catch(() => setWeather({ status: 'needs_location' }));
-    } else {
+    let cancelled = false;
+
+    const bootstrapWeather = async () => {
+      const savedCity = getSavedWeatherCity();
+      if (savedCity) {
+        await loadWeatherWithCity(savedCity);
+        return;
+      }
+
+      const granted = await isLocationPermissionGrantedSilently();
+      if (cancelled) return;
+
+      if (granted) {
+        const detected = await detectDeviceLocation({ requestPermission: false });
+        if (cancelled) return;
+        if (
+          detected.status === 'granted' &&
+          typeof detected.lat === 'number' &&
+          typeof detected.lon === 'number'
+        ) {
+          await loadWeatherWithCoords(detected.lat, detected.lon);
+          return;
+        }
+        const cachedCoords = getSavedWeatherCoords();
+        if (cachedCoords) {
+          await loadWeatherWithCoords(cachedCoords.lat, cachedCoords.lon);
+          return;
+        }
+        setWeather({
+          status: detected.status === 'unavailable' || detected.status === 'timeout'
+            ? 'unavailable'
+            : 'needs_location',
+          error: detected.message,
+        });
+        return;
+      }
+
+      const storedPerm = getStoredLocationPermissionStatus();
+      if (storedPerm === 'denied') {
+        setWeather({
+          status: 'needs_location',
+          error: 'Location permission was denied. Tap City to enter your city manually.',
+        });
+        return;
+      }
+
+      const savedCoords = getSavedWeatherCoords();
+      if (savedCoords) {
+        await loadWeatherWithCoords(savedCoords.lat, savedCoords.lon);
+        return;
+      }
+
       setWeather({ status: 'needs_location' });
-    }
-  }, [
-    handleRequestWeatherLocation,
-    isEffectiveOnline,
-    loadWeatherWithCity,
-    loadWeatherWithCoords,
-  ]);
+    };
+
+    void bootstrapWeather();
+    return () => {
+      cancelled = true;
+    };
+  }, [isEffectiveOnline, loadWeatherWithCity, loadWeatherWithCoords]);
 
   // Load TTS voices (Web Speech Synthesis or Native Android TextToSpeech)
   useEffect(() => {
@@ -464,13 +527,26 @@ export default function App() {
     }
   }, []);
 
+  const handleTestServerConnection = useCallback(
+    async (overrideUrl?: string) => {
+      const targetUrl =
+        overrideUrl !== undefined ? overrideUrl : settingsRef.current.backendUrl;
+      const health = await checkServerHealth(targetUrl);
+      setServerReachable(health.reachable);
+      setGeminiConfigured(health.geminiConfigured);
+      setServerHealthError(health.error ?? null);
+      if (health.reachable) {
+        void refreshSystemTelemetry();
+      }
+      return health;
+    },
+    [refreshSystemTelemetry]
+  );
+
   // Online / offline listeners + backend health probe
   useEffect(() => {
     const probeHealth = () => {
-      void checkServerHealth(settingsRef.current.backendUrl).then((h) => {
-        setServerReachable(h.reachable);
-        setGeminiConfigured(h.geminiConfigured);
-      });
+      void handleTestServerConnection(settingsRef.current.backendUrl);
     };
 
     const handleOnline = () => {
@@ -950,11 +1026,35 @@ export default function App() {
     [refreshAndroidContextCache]
   );
 
+  const handleAddAttachments = useCallback(async (files: FileList | File[] | null) => {
+    const { added, error } = await processSelectedFiles(
+      files,
+      pendingAttachmentsRef.current
+    );
+    if (error) {
+      setVoiceError(error);
+    }
+    if (added.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...added].slice(0, 3));
+    }
+  }, []);
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setPendingAttachments((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
   // Send message to Gemini (or offline handler)
   const handleSendMessage = useCallback(
-    async (rawText: string, viaVoice = false) => {
+    async (rawText: string, viaVoice = false, explicitAttachments?: ChatAttachment[]) => {
       const text = rawText.trim();
-      if (!text) return;
+      const activeAttachments =
+        explicitAttachments ?? pendingAttachmentsRef.current;
+      if (!text && activeAttachments.length === 0) return;
+
+      const displayPrompt = text || 'Analyze the attached file.';
+      if (!explicitAttachments && activeAttachments.length > 0) {
+        setPendingAttachments([]);
+      }
 
       speechService.unlockOnUserGesture();
 
@@ -966,9 +1066,20 @@ export default function App() {
       const userMsg: ChatMessage = {
         id: createId('msg'),
         role: 'user',
-        text,
+        text: displayPrompt,
         timestamp: new Date().toISOString(),
         viaVoice,
+        ...(activeAttachments.length > 0
+          ? {
+              attachments: activeAttachments.map((att) => ({
+                id: att.id,
+                name: att.name,
+                mimeType: att.mimeType,
+                sizeBytes: att.sizeBytes,
+                previewUrl: att.previewUrl,
+              })),
+            }
+          : {}),
       };
 
       setMessages((prev) => [...prev, userMsg]);
@@ -978,24 +1089,39 @@ export default function App() {
 
       try {
         const androidContext = isEffectiveOnline
-          ? await buildAndroidContextForPrompt(text)
+          ? await buildAndroidContextForPrompt(displayPrompt)
           : undefined;
+
+        const savedCoords = getSavedWeatherCoords();
+        const savedCity = getSavedWeatherCity();
+        const weatherContext =
+          savedCoords || savedCity || weatherRef.current.locationName
+            ? {
+                ...(savedCoords ? { lat: savedCoords.lat, lon: savedCoords.lon } : {}),
+                ...(savedCity || weatherRef.current.locationName
+                  ? { city: savedCity || weatherRef.current.locationName }
+                  : {}),
+              }
+            : undefined;
 
         const response = isEffectiveOnline
           ? await sendJarvisChat({
-              message: text,
+              message: displayPrompt,
               history: currentHistory,
               memories: currentMemories,
               reminders: currentReminders,
               userName: currentSettings.userName,
               backendUrl: currentSettings.backendUrl,
               androidContext,
+              attachments: activeAttachments,
+              weatherContext,
             })
           : processOfflineCommand({
-              message: text,
+              message: displayPrompt,
               memories: currentMemories,
               reminders: currentReminders,
               userName: currentSettings.userName,
+              attachmentsCount: activeAttachments.length,
             });
 
         const actionIssues =
@@ -1015,6 +1141,12 @@ export default function App() {
           timestamp: new Date().toISOString(),
           offlineGenerated: response.offlineGenerated,
           actions: response.actions,
+          ...(response.generatedImages && response.generatedImages.length > 0
+            ? { generatedImages: response.generatedImages }
+            : {}),
+          ...(response.sources && response.sources.length > 0
+            ? { sources: response.sources }
+            : {}),
         };
 
         setMessages((prev) => [...prev, assistantMsg]);
@@ -1033,7 +1165,7 @@ export default function App() {
           text: message,
           timestamp: new Date().toISOString(),
           error: true,
-          failedPrompt: text,
+          failedPrompt: displayPrompt,
         };
         setMessages((prev) => [...prev, errorMsg]);
       } finally {
@@ -1351,6 +1483,9 @@ export default function App() {
             speakingMessageId={speakingMessageId}
             interimTranscript={interimTranscript}
             voiceError={voiceError}
+            pendingAttachments={pendingAttachments}
+            onAddAttachments={(files) => void handleAddAttachments(files)}
+            onRemoveAttachment={handleRemoveAttachment}
             onSendMessage={(txt) => void handleSendMessage(txt, false)}
             onRetryMessage={(prompt) => void handleSendMessage(prompt, false)}
             onToggleVoice={handleToggleVoice}
@@ -1369,6 +1504,7 @@ export default function App() {
           isOnline={isEffectiveOnline}
           serverReachable={serverReachable}
           geminiConfigured={geminiConfigured}
+          serverHealthError={serverHealthError}
           telemetry={telemetry}
           settings={settings}
           onToggleSimulateOffline={() =>
@@ -1377,7 +1513,10 @@ export default function App() {
               simulateOffline: !prev.simulateOffline,
             }))
           }
-          onProbeNow={() => void refreshSystemTelemetry()}
+          onProbeNow={() => {
+            void handleTestServerConnection();
+            void refreshSystemTelemetry();
+          }}
         />
       );
     }
@@ -1493,6 +1632,10 @@ export default function App() {
           voices={voices}
           speechSupported={speechService.isSynthesisSupported()}
           recognitionSupported={speechService.isRecognitionSupported()}
+          serverReachable={serverReachable}
+          geminiConfigured={geminiConfigured}
+          serverHealthError={serverHealthError}
+          onTestServerConnection={handleTestServerConnection}
           onUpdateSettings={(patch) =>
             setSettings((prev) => ({ ...prev, ...patch }))
           }
@@ -1751,6 +1894,60 @@ export default function App() {
                             {latestMessage.text}
                           </p>
 
+                          {latestMessage.generatedImages &&
+                          latestMessage.generatedImages.length > 0 ? (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {latestMessage.generatedImages.map((img, idx) => (
+                                <div
+                                  key={`${latestMessage.id}-hud-img-${idx}`}
+                                  className="rounded-lg overflow-hidden border border-cyan-400/35 bg-black/60 max-w-[220px]"
+                                >
+                                  <img
+                                    src={img.dataUrl}
+                                    alt={img.prompt}
+                                    className="max-h-32 w-auto object-contain"
+                                  />
+                                  <div className="px-2 py-1 flex items-center justify-between gap-2 text-[10px] font-mono border-t border-slate-800">
+                                    <span className="truncate text-slate-300">
+                                      {img.prompt}
+                                    </span>
+                                    <a
+                                      href={img.dataUrl}
+                                      download={`jarvis-visual-${idx + 1}.png`}
+                                      className="text-cyan-300 hover:text-white flex items-center gap-0.5 shrink-0"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>Save</span>
+                                    </a>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          {latestMessage.sources && latestMessage.sources.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-cyan-500/15">
+                              <span className="text-[10px] font-mono text-slate-400">
+                                Sources:
+                              </span>
+                              {latestMessage.sources
+                                .filter((s) => isSafeHttpUri(s.uri))
+                                .slice(0, 4)
+                                .map((src, idx) => (
+                                  <a
+                                    key={`${latestMessage.id}-hud-src-${idx}`}
+                                    href={src.uri}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-1.5 py-0.5 rounded bg-black/50 border border-cyan-500/25 hover:border-cyan-400/60 text-[10px] font-mono text-cyan-200 hover:text-white inline-flex items-center gap-1 max-w-[170px]"
+                                  >
+                                    <span className="truncate">{src.title}</span>
+                                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                  </a>
+                                ))}
+                            </div>
+                          ) : null}
+
                           {latestMessage.error && latestMessage.failedPrompt ? (
                             <div className="flex justify-end">
                               <button
@@ -1813,6 +2010,9 @@ export default function App() {
                     spectrumBands={spectrumBands}
                     audioLevel={audioLevel}
                     audioState={audioState}
+                    pendingAttachments={pendingAttachments}
+                    onAddAttachments={(files) => void handleAddAttachments(files)}
+                    onRemoveAttachment={handleRemoveAttachment}
                     onSendMessage={(txt) => void handleSendMessage(txt, false)}
                     onToggleVoice={handleToggleVoice}
                     onToggleMute={handleToggleMute}
@@ -1916,6 +2116,61 @@ export default function App() {
                       >
                         {latestMessage.text}
                       </p>
+
+                      {latestMessage.generatedImages &&
+                      latestMessage.generatedImages.length > 0 ? (
+                        <div className="space-y-2 pt-1">
+                          {latestMessage.generatedImages.map((img, idx) => (
+                            <div
+                              key={`${latestMessage.id}-mob-img-${idx}`}
+                              className="rounded-lg overflow-hidden border border-cyan-400/35 bg-black/60"
+                            >
+                              <img
+                                src={img.dataUrl}
+                                alt={img.prompt}
+                                className="w-full max-h-56 object-contain"
+                              />
+                              <div className="px-2 py-1 flex items-center justify-between gap-2 text-[10px] font-mono border-t border-slate-800">
+                                <span className="truncate text-slate-300">
+                                  {img.prompt}
+                                </span>
+                                <a
+                                  href={img.dataUrl}
+                                  download={`jarvis-visual-${idx + 1}.png`}
+                                  className="text-cyan-300 hover:text-white flex items-center gap-0.5 shrink-0"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Save</span>
+                                </a>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {latestMessage.sources && latestMessage.sources.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-cyan-500/15">
+                          <span className="text-[10px] font-mono text-slate-400">
+                            Sources:
+                          </span>
+                          {latestMessage.sources
+                            .filter((s) => isSafeHttpUri(s.uri))
+                            .slice(0, 4)
+                            .map((src, idx) => (
+                              <a
+                                key={`${latestMessage.id}-mob-src-${idx}`}
+                                href={src.uri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-1.5 py-0.5 rounded bg-black/50 border border-cyan-500/25 hover:border-cyan-400/60 text-[10px] font-mono text-cyan-200 hover:text-white inline-flex items-center gap-1 max-w-[160px]"
+                              >
+                                <span className="truncate">{src.title}</span>
+                                <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                              </a>
+                            ))}
+                        </div>
+                      ) : null}
+
                       <div className="flex items-center justify-end gap-2">
                         {latestMessage.error && latestMessage.failedPrompt ? (
                           <button
@@ -1964,6 +2219,9 @@ export default function App() {
                   spectrumBands={spectrumBands}
                   audioLevel={audioLevel}
                   audioState={audioState}
+                  pendingAttachments={pendingAttachments}
+                  onAddAttachments={(files) => void handleAddAttachments(files)}
+                  onRemoveAttachment={handleRemoveAttachment}
                   onSendMessage={(txt) => void handleSendMessage(txt, false)}
                   onToggleVoice={handleToggleVoice}
                   onToggleMute={handleToggleMute}
@@ -2025,6 +2283,9 @@ export default function App() {
                   speakingMessageId={speakingMessageId}
                   interimTranscript={interimTranscript}
                   voiceError={voiceError}
+                  pendingAttachments={pendingAttachments}
+                  onAddAttachments={(files) => void handleAddAttachments(files)}
+                  onRemoveAttachment={handleRemoveAttachment}
                   onSendMessage={(txt) => void handleSendMessage(txt, false)}
                   onRetryMessage={(prompt) => void handleSendMessage(prompt, false)}
                   onToggleVoice={handleToggleVoice}

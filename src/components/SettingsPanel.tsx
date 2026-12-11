@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Flashlight, Smartphone, Upload, Volume2, Wifi } from 'lucide-react';
+import { Download, Flashlight, RefreshCw, Smartphone, Upload, Volume2, Wifi } from 'lucide-react';
 import { resolveApiBaseUrl } from '../services/jarvisApi';
 import { nativeBridge, type NativeDeviceCapabilities } from '../services/nativeBridge';
 import type { JarvisBackupPayload, JarvisSettings } from '../types/jarvis';
@@ -9,6 +9,14 @@ interface SettingsPanelProps {
   voices: SpeechSynthesisVoice[];
   speechSupported: boolean;
   recognitionSupported: boolean;
+  serverReachable: boolean;
+  geminiConfigured: boolean;
+  serverHealthError?: string | null;
+  onTestServerConnection: (overrideUrl?: string) => Promise<{
+    reachable: boolean;
+    geminiConfigured: boolean;
+    error?: string;
+  }>;
   onUpdateSettings: (patch: Partial<JarvisSettings>) => void;
   onTestVoice: () => void;
   onOpenVoiceSettings: () => void;
@@ -23,6 +31,10 @@ export function SettingsPanel({
   voices: _voices,
   speechSupported,
   recognitionSupported,
+  serverReachable,
+  geminiConfigured,
+  serverHealthError,
+  onTestServerConnection,
   onUpdateSettings,
   onTestVoice,
   onOpenVoiceSettings,
@@ -36,6 +48,8 @@ export function SettingsPanel({
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [nativeCaps, setNativeCaps] = useState<NativeDeviceCapabilities | null>(null);
   const [deviceActionStatus, setDeviceActionStatus] = useState<string | null>(null);
+  const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [connectionFeedback, setConnectionFeedback] = useState<string | null>(null);
   const isAmber = settings.accentTheme === 'amber';
   const isNativeAndroid = nativeBridge.isNativeAndroid();
 
@@ -73,6 +87,9 @@ export function SettingsPanel({
       } catch {
         setImportStatus('Unable to read backup JSON file.');
       }
+    };
+    reader.onerror = () => {
+      setImportStatus('Unable to read backup JSON file.');
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -237,20 +254,86 @@ export function SettingsPanel({
             </div>
           </div>
 
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-slate-300">
-              AI Server Endpoint URL (for Standalone Android APK)
-            </span>
-            <input
-              type="url"
-              value={settings.backendUrl}
-              onChange={(e) => onUpdateSettings({ backendUrl: e.target.value })}
-              placeholder={
-                resolveApiBaseUrl('') || 'Same-origin /api/jarvis/chat (Web)'
-              }
-              className="w-full min-h-[44px] px-3.5 rounded-lg bg-[#070C17] border border-slate-800 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-            />
-          </label>
+          <div className="space-y-2">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-300">
+                AI Server Endpoint URL (for Standalone Android APK)
+              </span>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  value={settings.backendUrl}
+                  onChange={(e) => {
+                    setConnectionFeedback(null);
+                    onUpdateSettings({ backendUrl: e.target.value });
+                  }}
+                  placeholder={
+                    resolveApiBaseUrl('') || 'Same-origin /api/jarvis/chat (Web)'
+                  }
+                  className="flex-1 min-h-[44px] px-3.5 rounded-lg bg-[#070C17] border border-slate-800 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="button"
+                  disabled={isTestingConnection}
+                  onClick={() => {
+                    setIsTestingConnection(true);
+                    setConnectionFeedback(null);
+                    void onTestServerConnection(settings.backendUrl)
+                      .then((res) => {
+                        if (res.reachable) {
+                          setConnectionFeedback(
+                            res.geminiConfigured
+                              ? 'Connected — AI Core is online and ready.'
+                              : 'Server reachable, but Gemini API key is missing on the server.'
+                          );
+                        } else {
+                          setConnectionFeedback(
+                            res.error || 'Unable to reach this server URL.'
+                          );
+                        }
+                      })
+                      .finally(() => setIsTestingConnection(false));
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-400/15 border border-cyan-500/45 text-cyan-100 hover:bg-cyan-400/25 flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isTestingConnection ? 'animate-spin' : ''}`} />
+                  <span>{isTestingConnection ? 'Connecting...' : 'Test & Connect'}</span>
+                </button>
+              </div>
+            </label>
+
+            <div className="rounded-lg bg-[#070C17] border border-slate-800/90 px-3 py-2 text-[11px] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 font-mono truncate">
+                  Target: {resolveApiBaseUrl(settings.backendUrl) || 'Same-origin'}
+                </span>
+                <span
+                  className={`font-mono font-semibold shrink-0 ${
+                    serverReachable
+                      ? geminiConfigured
+                        ? 'text-cyan-300'
+                        : 'text-amber-300'
+                      : 'text-rose-300'
+                  }`}
+                >
+                  {serverReachable
+                    ? geminiConfigured
+                      ? 'ONLINE'
+                      : 'NO API KEY'
+                    : 'OFFLINE'}
+                </span>
+              </div>
+              {connectionFeedback || serverHealthError ? (
+                <p className={serverReachable ? 'text-cyan-300' : 'text-amber-300'}>
+                  {connectionFeedback || serverHealthError}
+                </p>
+              ) : (
+                <p className="text-slate-400">
+                  Publish your app to get a live URL, paste it above, and tap Test & Connect to switch the APK into Online Mode without rebuilding.
+                </p>
+              )}
+            </div>
+          </div>
 
           {isNativeAndroid ? (
             <div className="flex flex-wrap items-center gap-2">

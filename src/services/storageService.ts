@@ -125,7 +125,17 @@ export const storageService = {
     return safeRead<ChatMessage[]>(KEYS.MESSAGES, []);
   },
   saveMessages(messages: ChatMessage[]): void {
-    safeWrite(KEYS.MESSAGES, messages.slice(-80));
+    const lean = messages.slice(-80).map((msg) => ({
+      ...msg,
+      generatedImages: undefined,
+      attachments: msg.attachments?.map((att) => ({
+        id: att.id,
+        name: att.name,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+      })),
+    }));
+    safeWrite(KEYS.MESSAGES, lean);
   },
 
   exportBackup(): JarvisBackupPayload {

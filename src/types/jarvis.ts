@@ -34,6 +34,12 @@ export interface WeatherTelemetry {
   weatherCode?: number;
   condition?: string;
   isDay?: boolean;
+  precipitationProbability?: number | null;
+  rainMm?: number | null;
+  dailyMaxC?: number | null;
+  dailyMinC?: number | null;
+  rainForecastSummary?: string;
+  alerts?: string[];
   updatedAt?: string;
   error?: string;
 }
@@ -107,6 +113,26 @@ export interface AndroidDeviceContext {
   matchedContacts: AndroidContactMatch[];
 }
 
+export interface GroundedSource {
+  title: string;
+  uri: string;
+}
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  sizeBytes: number;
+  previewUrl?: string;
+}
+
+export interface GeneratedMedia {
+  dataUrl: string;
+  mimeType: string;
+  prompt: string;
+}
+
 export interface JarvisAction {
   type:
     | 'create_reminder'
@@ -123,7 +149,9 @@ export interface JarvisAction {
     | 'whatsapp_action'
     | 'youtube_action'
     | 'media_control'
-    | 'request_permission';
+    | 'request_permission'
+    | 'generate_image'
+    | 'check_weather';
   payload: Record<string, string | boolean | number>;
   summary: string;
 }
@@ -136,6 +164,15 @@ export interface ChatMessage {
   viaVoice?: boolean;
   offlineGenerated?: boolean;
   actions?: JarvisAction[];
+  attachments?: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+    previewUrl?: string;
+  }>;
+  generatedImages?: GeneratedMedia[];
+  sources?: GroundedSource[];
   error?: boolean;
   failedPrompt?: string;
 }
